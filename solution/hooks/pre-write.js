@@ -1,0 +1,22 @@
+#!/usr/bin/env node
+// PreToolUse(Write|Edit|MultiEdit|NotebookEdit): rule files are written only by the said-once command.
+// Denies edits inside any .claude/rules/said-once/ folder; anything else gets no output (normal rules apply).
+const path = require("path");
+
+let input = "";
+process.stdin.on("data", (c) => (input += c));
+process.stdin.on("end", () => {
+  try {
+    const { tool_input: t = {}, cwd = process.cwd() } = JSON.parse(input);
+    const file = t.file_path || t.notebook_path;
+    if (typeof file !== "string") return;
+    // Lowercased because macOS folders are case-insensitive. shortcut: a symlink into the folder isn't caught.
+    const full = path.resolve(cwd, file).toLowerCase() + path.sep;
+    if (!full.includes(`${path.sep}.claude${path.sep}rules${path.sep}said-once${path.sep}`)) return;
+    console.log(JSON.stringify({ hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: "deny",
+      permissionDecisionReason: "Rules in .claude/rules/said-once/ are written only by said-once. Use: said-once add --rule='…' --source=… (run it without --source to see the kinds), said-once replace <id> --rule='…', or said-once retire <id> (said-once list shows ids).",
+    } }));
+  } catch {} // unreadable input: say nothing
+});

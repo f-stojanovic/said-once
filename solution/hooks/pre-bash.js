@@ -3,9 +3,16 @@
 // Any doubt means no output, so Claude Code shows its normal permission prompt. This hook never denies.
 const path = require("path");
 
-// One simple command: said-once plus plain words. No quotes, spaces in args, $, ;, &, |, <, >, backticks,
-// globs, ~, #, \ or newlines, so nothing can be chained, substituted or redirected.
-const ONLY_OURS = /^said-once(?: [A-Za-z0-9._=\/:@,+-]+)*$/;
+// One simple command: said-once plus words built from four kinds of part, each starting with its own
+// character, so this regex splits a word exactly as bash and zsh do:
+//   plain characters (no $ ; & | < > ` * ? [ ~ # \ ' " ! ( ) { } spaces or newlines);
+//   '…'  single quotes: the shell expands nothing inside, so any text but ' and newlines;
+//   \'   an apostrophe, so exact words like don't work as 'don'\''t';
+//   "…"  double quotes without $ ` \ ! or newlines, the only characters special inside them, so "don't" works.
+// A word can't start with =, which zsh expands to a command's path. Nothing can be chained, substituted or redirected.
+const ONLY_OURS = /^said-once(?: (?!=)(?:[A-Za-z0-9._=\/:@,+-]|'[^'\n\r]*'|\\'|"[^"$`\\!\n\r]*")+)*$/;
+module.exports = { ONLY_OURS };
+if (require.main !== module) return; // required by the test: export the pattern, don't read stdin
 
 // The hook can't see the Bash tool's PATH (plugin bin/ is on it, not on ours), so it can't tell which
 // said-once the name would run. Instead the approved command is rewritten to our own file's full path.

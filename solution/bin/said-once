@@ -1,6 +1,195 @@
 #!/usr/bin/env node
+// said-once: the only writer of project rules. One rule = one markdown file in .claude/rules/said-once/,
+// which Claude Code loads by itself. Old versions move to .claude/said-once/archive/, which it doesn't load.
+const { execFileSync } = require("child_process");
+const fs = require("fs");
+const path = require("path");
+
 const VERSION = "0.1.0";
-if (process.argv[2] === "--version") {
-  console.log(`said-once ${VERSION}`);
-  process.exit(0);
+const USAGE = `usage:
+  said-once add     --rule='…' --source=KIND … [--why='…'] [--paths='a/**,b/*.ts'] [--ends='…']
+  said-once replace <id> --rule='…' [--source=KIND …] [--why='…'] [--paths='…'] [--ends='…']
+  said-once retire  <id> [--why='…']
+  said-once list    [--all]
+source kinds (where the rule came from):
+  --source=instruction    --quote='the person\'s exact words'
+  --source=failed-command --command='the command' --detail='what went wrong, in your own words (no raw error output)'
+  --source=claude-md      --quote='the line in CLAUDE.md'
+  --source=other          --detail='where it came from'`;
+const SRC = ["source", "quote", "command", "detail"];
+const FLAGS = { add: ["rule", "why", ...SRC, "paths", "ends"], replace: ["rule", "why", ...SRC, "paths", "ends"], retire: ["why"], list: ["all"] };
+
+const fail = (msg) => { console.error(`said-once: ${msg}`); process.exit(1); };
+const git = (...args) => { try { return execFileSync("git", args, { stdio: ["ignore", "pipe", "ignore"] }).toString().trim(); } catch { return ""; } };
+const oneLine = (s) => String(s).replace(/\s+/g, " ").trim();
+
+const root = git("rev-parse", "--show-toplevel") || process.cwd(); // shortcut: outside git, cwd is the project root
+const RULES = path.join(root, ".claude", "rules", "said-once");
+const ARCHIVE = path.join(root, ".claude", "said-once", "archive");
+const who = () => git("config", "user.name") || "unknown (git user.name not set)";
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+
+// --key=value or --key value; anything else after the command is a positional (the id).
+function parseArgs(cmd, argv) {
+  const flags = {}, pos = [];
+  for (let i = 0; i < argv.length; i++) {
+    const m = argv[i].match(/^--([a-z]+)(?:=([\s\S]*))?$/);
+    if (!m) { pos.push(argv[i]); continue; }
+    if (!FLAGS[cmd].includes(m[1])) fail(`unknown option --${m[1]} for ${cmd}\n${USAGE}`);
+    flags[m[1]] = m[2] !== undefined ? m[2] : m[1] === "all" ? true : argv[++i];
+    if (flags[m[1]] === undefined) fail(`--${m[1]} needs a value`);
+  }
+  return { flags, pos };
+}
+
+function parsePaths(s) {
+  const list = String(s).split(",").map((p) => p.trim()).filter(Boolean);
+  for (const p of list) if (p.startsWith("/") || p.split("/").includes("..")) fail(`path must be inside the project, relative to its root: ${p}`);
+  return list;
+}
+
+// A rule file: optional paths frontmatter, "# rule" title, then "- **Label:** value" lines.
+function read(file) {
+  const text = fs.readFileSync(file, "utf8");
+  const fields = {};
+  for (const m of text.matchAll(/^- \*\*([^*]+):\*\* (.*)$/gm)) fields[m[1]] = m[2];
+  const fm = text.match(/^---\n([\s\S]*?)\n---\n/);
+  const paths = fm ? [...fm[1].matchAll(/^\s+- (".*")$/gm)].map((m) => JSON.parse(m[1])) : [];
+  return { file, text, rule: (text.match(/^# (.*)$/m) || [])[1] || "", fields, paths };
+}
+
+function render({ id, rule, why, by, changed, source, paths, ends, replaces }) {
+  const front = paths.length ? `---\npaths:\n${paths.map((p) => `  - ${JSON.stringify(p)}`).join("\n")}\n---\n` : "";
+  return `${front}# ${rule}
+
+- **Why:** ${why}
+- **Said by:** ${by}
+${changed ? `- **Changed by:** ${changed}\n` : ""}${sourceLines(source)}- **Applies to:** ${paths.length ? paths.join(", ") : "the whole project"}
+- **Ends:** ${ends}
+- **Status:** active
+${replaces ? `- **Replaces:** ${replaces}\n` : ""}- **Id:** ${id}
+
+_Managed by said-once. Change it with \`said-once replace ${id}\` or \`said-once retire ${id}\`, not by hand._
+`;
+}
+
+const ruleFiles = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith(".md")).sort().map((f) => read(path.join(dir, f))) : []);
+const fileOf = (id) => {
+  if (!/^[a-z0-9-]+$/.test(id || "")) fail(`give the rule's id (see said-once list)\n${USAGE}`);
+  const f = path.join(RULES, `${id}.md`);
+  if (!fs.existsSync(f)) fail(`no active rule with id ${id} (see said-once list)`);
+  return f;
+};
+const needRule = (flags) => { if (!oneLine(flags.rule || "")) fail(`--rule is required\n${USAGE}`); return oneLine(flags.rule); };
+
+// Where a rule came from: a fixed kind (shown as its label) plus the details that kind needs, and no others.
+const SOURCES = {
+  instruction: "the person's instruction in a session",
+  "failed-command": "a command that failed",
+  "claude-md": "an existing line in CLAUDE.md",
+  other: "other",
+};
+const NEEDS = { instruction: ["quote"], "failed-command": ["command", "detail"], "claude-md": ["quote"], other: ["detail"] };
+
+function sourceFrom(flags) {
+  const kind = oneLine(flags.source || "");
+  if (!SOURCES[kind]) fail(`--source is required, one of: ${Object.keys(SOURCES).join(", ")}\n${USAGE}`);
+  const s = { kind };
+  for (const k of ["quote", "command", "detail"]) {
+    const v = oneLine(flags[k] || "");
+    if (NEEDS[kind].includes(k)) { if (!v) fail(`--source=${kind} needs --${k}\n${USAGE}`); s[k] = v; }
+    // A failed command gets no quote: error output can hold tokens, so it is described in --detail instead.
+    else if (flags[k] !== undefined) fail(`--${k} does not go with --source=${kind}${kind === "failed-command" && k === "quote" ? " (don't store error output: say what went wrong in --detail, in your own words)" : ""}\n${USAGE}`);
+  }
+  return s;
+}
+
+const sourceLines = (s) => `- **Source:** ${SOURCES[s.kind]}\n` + {
+  instruction: () => `- **Their words:** "${s.quote}"\n`,
+  "failed-command": () => `- **Command:** "${s.command}"\n- **What went wrong:** ${s.detail}\n`,
+  "claude-md": () => `- **Line in CLAUDE.md:** "${s.quote}"\n`,
+  other: () => `- **Details:** ${s.detail}\n`,
+}[s.kind]();
+
+// Reads the source back from a rule file. A free-text source from before the kinds counts as "other";
+// none at all ("not given") is null, so replace has to be told one.
+function sourceOf(fields) {
+  const unquote = (v) => (v === undefined ? "" : v.replace(/^"([\s\S]*)"$/, "$1"));
+  const kind = Object.keys(SOURCES).find((k) => SOURCES[k] === fields.Source);
+  if (!kind) return fields.Source && fields.Source !== "not given" ? { kind: "other", detail: fields.Source } : null;
+  const vals = { quote: unquote(fields["Their words"] ?? fields["Line in CLAUDE.md"]), command: unquote(fields.Command), detail: fields["What went wrong"] ?? fields.Details ?? "" };
+  if (NEEDS[kind].some((k) => !vals[k])) return null;
+  return { kind, ...Object.fromEntries(NEEDS[kind].map((k) => [k, vals[k]])) };
+}
+
+// Copy a rule into the archive as <id>.<n>.md with a new status (and extra lines), so old versions never overwrite each other.
+function archive(old, id, status, extra = "") {
+  fs.mkdirSync(ARCHIVE, { recursive: true });
+  let n = 1;
+  while (fs.existsSync(path.join(ARCHIVE, `${id}.${n}.md`))) n++;
+  const dest = path.join(ARCHIVE, `${id}.${n}.md`);
+  fs.writeFileSync(dest, old.text.replace(/^- \*\*Status:\*\* .*$/m, `- **Status:** ${status}${extra}`));
+  return path.relative(root, dest);
+}
+
+const [cmd, ...rest] = process.argv.slice(2);
+if (cmd === "--version") { console.log(`said-once ${VERSION}`); process.exit(0); }
+if (!FLAGS[cmd]) fail(USAGE);
+const { flags, pos } = parseArgs(cmd, rest);
+const by = `${who()}, ${today()}`;
+
+if (cmd === "add") {
+  const rule = needRule(flags), source = sourceFrom(flags);
+  const same = ruleFiles(RULES).find((r) => r.rule.toLowerCase() === rule.toLowerCase());
+  if (same) fail(`this rule already exists as ${same.fields.Id} (use said-once replace ${same.fields.Id} to change it)`);
+  const base = rule.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().split(" ").slice(0, 6).join("-") || "rule";
+  let id = base;
+  for (let n = 2; fs.existsSync(path.join(RULES, `${id}.md`)); n++) id = `${base}-${n}`;
+  fs.mkdirSync(RULES, { recursive: true });
+  const file = path.join(RULES, `${id}.md`);
+  fs.writeFileSync(file, render({
+    id, rule, by,
+    why: oneLine(flags.why || "") || "reason not given",
+    source,
+    paths: parsePaths(flags.paths || ""),
+    ends: oneLine(flags.ends || "") || "no end set",
+  }));
+  console.log(`added ${id}: ${path.relative(root, file)}`);
+} else if (cmd === "replace") {
+  const id = pos[0], file = fileOf(id), old = read(file), rule = needRule(flags);
+  // Source details not given now are kept from the old version, unless the kind changes.
+  const prev = sourceOf(old.fields);
+  const src = flags.source === undefined || flags.source === prev?.kind ? { ...prev, source: prev?.kind, ...flags } : flags;
+  const kept = (key, label, empty) => (flags[key] !== undefined ? oneLine(flags[key]) || empty : old.fields[label] || empty);
+  const next = {
+    rule,
+    why: kept("why", "Why", "reason not given"),
+    source: sourceFrom(src),
+    paths: flags.paths !== undefined ? parsePaths(flags.paths) : old.paths,
+    ends: kept("ends", "Ends", "no end set"),
+  };
+  const before = { rule: old.rule, why: old.fields.Why, source: prev, paths: old.paths, ends: old.fields.Ends };
+  const changed = Object.keys(next).filter((k) => JSON.stringify(next[k]) !== JSON.stringify(before[k]));
+  if (!changed.length) fail(`nothing to change: ${id} already says exactly that`);
+  const where = archive(old, id, `replaced on ${today()} by ${who()} (current version: ${path.relative(root, file)})`);
+  // "Said by" stays the original author: carried-over fields are theirs. The changer gets their own line;
+  // earlier changers stay readable in the archive copies.
+  fs.writeFileSync(file, render({
+    id, ...next,
+    by: old.fields["Said by"] || "unknown",
+    changed: `${by} (changed: ${changed.join(", ")})`,
+    replaces: `"${old.rule}" (old version: ${where})`,
+  }));
+  console.log(`replaced ${id}: ${path.relative(root, file)} (old version in ${where})`);
+} else if (cmd === "retire") {
+  const id = pos[0], file = fileOf(id), old = read(file);
+  const where = archive(old, id, `retired on ${today()} by ${who()}`, `\n- **Retired because:** ${oneLine(flags.why || "") || "reason not given"}`);
+  fs.unlinkSync(file);
+  console.log(`retired ${id}: moved to ${where}`);
+} else if (cmd === "list") {
+  const show = (r) => console.log(`${r.fields.Id}  [${r.fields.Status}]\n  rule: ${r.rule}\n  applies to: ${r.fields["Applies to"]}\n  ends: ${r.fields.Ends}\n`);
+  const active = ruleFiles(RULES);
+  if (!active.length) console.log("no active rules");
+  active.forEach(show);
+  if (flags.all) { console.log("--- archive ---\n"); ruleFiles(ARCHIVE).forEach(show); }
 }
