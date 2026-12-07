@@ -136,6 +136,38 @@ assert.match(list, /leave-src-checkout-alone-until-the  \[active\]\n  rule: Thir
 assert.ok(!list.includes("use-pnpm"), "retired rules are not listed by default");
 assert.match(ok(["list", "--all"]), /use-pnpm-not-npm  \[retired on/);
 
+// secrets: refused in every field of add, replace and retire, before anything is written or echoed back.
+// Values are built at runtime so no file in the repo holds a token (./check greps for them).
+fs.writeFileSync(path.join(proj, ".env"), "DB_PASSWORD=pineapple\nNODE_ENV=production\n");
+const tok = ["ghp_", "Zq8", "x".repeat(10), "7Lm2Pw9Rt4Yk1Vb6Nc3Hd5Js0"].join("");
+const snapshot = () => { const out = {}; const walk = (d) => { if (fs.existsSync(d)) for (const f of fs.readdirSync(d)) { const p = path.join(d, f); fs.statSync(p).isDirectory() ? walk(p) : (out[p] = fs.readFileSync(p, "utf8")); } }; walk(path.join(proj, ".claude")); return out; };
+const refused = (args, flag, secret) => {
+  const before = snapshot(), r = run(args);
+  assert.strictEqual(r.status, 1, `${flag} should be refused`);
+  assert.match(r.stderr, new RegExp(`refused, nothing was written[\\s\\S]*  ${flag}: [\\s\\S]*where it lives`));
+  for (let i = 0; i + 8 <= secret.length; i++) assert.ok(!(r.stdout + r.stderr).toLowerCase().includes(secret.slice(i, i + 8).toLowerCase()), `${flag}: printed part of the secret back`);
+  assert.deepStrictEqual(snapshot(), before, `${flag}: something was written`);
+};
+const ADD = ["add", "--rule=Deploy through staging", "--source=instruction", "--quote=deploy through staging"];
+const withFlag = (args, flag, v) => [...args.filter((a) => !a.startsWith(`--${flag}=`)), `--${flag}=${v}`];
+for (const [flag, v] of [["rule", `Use ${tok} for the API`], ["why", "the password is pineapple"], ["quote", "the staging password is pineapple, deploy through staging"],
+  ["paths", `/abs/${tok}`], ["ends", `when ${tok} expires`]]) refused(withFlag(ADD, flag, v), `--${flag}`, v.includes(tok) ? tok : "pineapple");
+refused(["add", "--rule=Use the api", "--source=failed-command", `--command=curl -H 'Authorization: Bearer ${tok}' api`, "--detail=401"], "--command", tok);
+refused(["add", "--rule=Use the db", "--source=other", "--detail=it uses DB_PASSWORD=pineapple"], "--detail", "pineapple");
+assert.match(run(withFlag(ADD, "why", "Pineapple is the db password")).stderr, /--why: the value of DB_PASSWORD in \.env/);
+refused(["replace", "leave-src-checkout-alone-until-the", "--rule=Third wording", `--why=token ${tok}`], "--why", tok);
+refused(["retire", "leave-src-checkout-alone-until-the", "--why=the password was pineapple"], "--why", "pineapple");
+// What the refusal asks for goes through, and so does a .env value that isn't a secret.
+ok(withFlag(withFlag(ADD, "quote", "the staging password is [secret removed], deploy through staging"), "why", "the staging password is in .env as DB_PASSWORD; never deploy to production on Fridays"));
+
+// A secret already on disk (a rule edited by hand) can't be refused, so it's blanked wherever it's written next.
+legacy("hand-edited", "said in standup");
+fs.writeFileSync(path.join(RULES, "hand-edited.md"), rule("hand-edited").replace("- **Why:** w", "- **Why:** the password is pineapple"));
+assert.match(ok(["replace", "hand-edited", "--rule=hand edited, reworded"]), /removed what looked like a secret from \.claude\/said-once\/archive\/hand-edited\.1\.md \(Why\)\n.*removed what looked like a secret from \.claude\/rules\/said-once\/hand-edited\.md \(Why\)/);
+ok(["retire", "hand-edited"]);
+for (const [f, text] of Object.entries(snapshot())) assert.ok(!text.toLowerCase().includes("pineapple") && !text.includes(tok), `secret kept in ${f}`);
+fs.rmSync(path.join(proj, ".env"));
+
 // no git user.name: says so instead of guessing.
 execFileSync("git", ["-C", proj, "config", "--unset", "user.name"], { env });
 ok(["add", "--rule=Nameless", "--source=other", "--detail=d"]);

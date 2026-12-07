@@ -4,6 +4,7 @@
 const { execFileSync } = require("child_process");
 const fs = require("fs");
 const path = require("path");
+const { findSecrets, knownValues, redact } = require(path.join(__dirname, "..", "lib", "secrets.js"));
 
 const VERSION = "0.1.0";
 const USAGE = `usage:
@@ -15,7 +16,10 @@ source kinds (where the rule came from):
   --source=instruction    --quote='the person\'s exact words'
   --source=failed-command --command='the command' --detail='what went wrong, in your own words (no raw error output)'
   --source=claude-md      --quote='the line in CLAUDE.md'
-  --source=other          --detail='where it came from'`;
+  --source=other          --detail='where it came from'
+never put a secret's value (a key, token, password or .env value) in any field: say where it lives instead.`;
+const SECRET_HELP = `Never store a secret's value, in any field. Record where it lives instead, e.g. "the staging password is in .env.local as DB_PASSWORD".
+In a quote, write [secret removed] where the value was. In a command, use the variable ($DB_PASSWORD), not its value.`;
 const SRC = ["source", "quote", "command", "detail"];
 const FLAGS = { add: ["rule", "why", ...SRC, "paths", "ends"], replace: ["rule", "why", ...SRC, "paths", "ends"], retire: ["why"], list: ["all"] };
 
@@ -128,14 +132,33 @@ function archive(old, id, status, extra = "") {
   let n = 1;
   while (fs.existsSync(path.join(ARCHIVE, `${id}.${n}.md`))) n++;
   const dest = path.join(ARCHIVE, `${id}.${n}.md`);
-  fs.writeFileSync(dest, old.text.replace(/^- \*\*Status:\*\* .*$/m, `- **Status:** ${status}${extra}`));
+  keep(dest, old.text.replace(/^- \*\*Status:\*\* .*$/m, `- **Status:** ${status}${extra}`));
   return path.relative(root, dest);
+}
+
+// Every file said-once writes goes through here. New values were already checked; this blanks a secret that came
+// from disk (an old version, a carried-over field), since it can't be refused and must not be kept.
+function keep(file, text) {
+  const r = redact(text, known);
+  fs.writeFileSync(file, r.text);
+  if (r.removed.length) console.log(`said-once: removed what looked like a secret from ${path.relative(root, file)} (${r.removed.join(", ")})`);
+}
+
+// Nothing said-once keeps may hold a secret: refuse the whole command, naming the field and kind, never the value.
+// Runs before any check that echoes input back (a bad --paths).
+function refuseSecrets(flags, pos) {
+  const hits = [...Object.entries(flags).map(([k, v]) => [`--${k}`, v]), ...pos.map((v) => ["the id", v])]
+    .filter(([, v]) => typeof v === "string")
+    .flatMap(([name, v]) => findSecrets(v, known).map((kind) => `  ${name}: ${kind}`));
+  if (hits.length) fail(`refused, nothing was written. This looks like a secret:\n${hits.join("\n")}\n${SECRET_HELP}`);
 }
 
 const [cmd, ...rest] = process.argv.slice(2);
 if (cmd === "--version") { console.log(`said-once ${VERSION}`); process.exit(0); }
 if (!FLAGS[cmd]) fail(USAGE);
 const { flags, pos } = parseArgs(cmd, rest);
+const known = cmd === "list" ? [] : knownValues(root);
+if (cmd !== "list") refuseSecrets(flags, pos);
 const by = `${who()}, ${today()}`;
 
 if (cmd === "add") {
@@ -147,7 +170,7 @@ if (cmd === "add") {
   for (let n = 2; fs.existsSync(path.join(RULES, `${id}.md`)); n++) id = `${base}-${n}`;
   fs.mkdirSync(RULES, { recursive: true });
   const file = path.join(RULES, `${id}.md`);
-  fs.writeFileSync(file, render({
+  keep(file, render({
     id, rule, by,
     why: oneLine(flags.why || "") || "reason not given",
     source,
@@ -174,7 +197,7 @@ if (cmd === "add") {
   const where = archive(old, id, `replaced on ${today()} by ${who()} (current version: ${path.relative(root, file)})`);
   // "Said by" stays the original author: carried-over fields are theirs. The changer gets their own line;
   // earlier changers stay readable in the archive copies.
-  fs.writeFileSync(file, render({
+  keep(file, render({
     id, ...next,
     by: old.fields["Said by"] || "unknown",
     changed: `${by} (changed: ${changed.join(", ")})`,
