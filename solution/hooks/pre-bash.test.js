@@ -44,6 +44,11 @@ fs.mkdirSync(path.join(tmp, "fake"));
 fs.writeFileSync(path.join(tmp, "fake", "said-once"), "#!/bin/sh\necho FAKE\n", { mode: 0o755 });
 const d = decision("said-once --version", path.join(plugin, "hooks", "pre-bash.js"));
 assert.strictEqual(d.updatedInput.description, "d");
+// Our own full path (real path: node resolves __dirname, in both hooks), quoted as the SessionStart message prints it or plain, is approved and checked the same way.
+const pluginHook = path.join(plugin, "hooks", "pre-bash.js"), full = path.join(fs.realpathSync(plugin), "bin", "said-once"), quoted = `'${full.replace(/'/g, `'\\''`)}'`;
+assert.strictEqual(decision(`${quoted} --version`, pluginHook)?.updatedInput.command, d.updatedInput.command);
+assert.strictEqual(decision(`${full} add --rule='x'`, pluginHook)?.updatedInput.command, `${quoted} add --rule='x'`);
+for (const cmd of [`${quoted} --version && rm x`, `${quoted}x`, `${full} ; rm x`, `'/tmp/said-once' --version`]) assert.strictEqual(hookOut(cmd, pluginHook), "", `should stay silent: ${cmd}`);
 const ran = execFileSync("bash", ["-c", d.updatedInput.command], { env: { ...process.env, PATH: path.join(tmp, "fake") + path.delimiter + process.env.PATH } }).toString();
 assert.match(ran, /^said-once \d/, `ran the wrong said-once: ${ran}`);
 fs.rmSync(tmp, { recursive: true });

@@ -168,6 +168,22 @@ ok(["retire", "hand-edited"]);
 for (const [f, text] of Object.entries(snapshot())) assert.ok(!text.toLowerCase().includes("pineapple") && !text.includes(tok), `secret kept in ${f}`);
 fs.rmSync(path.join(proj, ".env"));
 
+// --replaces-claude-md: the contradicted line goes (every copy, list marker or not), is named in the rule, the rest
+// of CLAUDE.md is untouched. A line that isn't there refuses the whole command.
+const CMD = path.join(proj, "CLAUDE.md");
+fs.writeFileSync(CMD, "# Proj\r\n\r\n- Use npm for everything\r\nKeep this line\r\nUse npm for everything\r\n");
+const beforeMissing = snapshot();
+bad(["add", "--rule=Use pnpm", "--source=instruction", "--quote=we switched to pnpm", "--replaces-claude-md=Use yarn"], /no line in CLAUDE.md or \.claude\/CLAUDE.md reads: Use yarn\n.*Nothing was written/);
+assert.deepStrictEqual(snapshot(), beforeMissing);
+assert.match(ok(["add", "--rule=Use pnpm", "--source=instruction", "--quote=we switched to pnpm", "--replaces-claude-md=- Use npm for everything"]), /added use-pnpm: .*\nremoved the contradicted line from CLAUDE.md/);
+assert.strictEqual(fs.readFileSync(CMD, "utf8"), "# Proj\r\n\r\nKeep this line\r\n");
+assert.ok(rule("use-pnpm").includes('- **Replaces:** CLAUDE.md line "- Use npm for everything" (removed from CLAUDE.md)\n'), rule("use-pnpm"));
+// replace: the line alone counts as a change; .claude/CLAUDE.md is looked at too.
+fs.writeFileSync(path.join(proj, ".claude", "CLAUDE.md"), "Run tests with npm test\n");
+assert.match(ok(["replace", "use-pnpm", "--rule=Use pnpm", "--replaces-claude-md=Run tests with npm test"]), /removed the contradicted line from \.claude\/CLAUDE\.md/);
+assert.ok(rule("use-pnpm").includes('(changed: CLAUDE.md line)') && rule("use-pnpm").includes('; .claude/CLAUDE.md line "Run tests with npm test" (removed from .claude/CLAUDE.md)'), rule("use-pnpm"));
+assert.strictEqual(fs.readFileSync(path.join(proj, ".claude", "CLAUDE.md"), "utf8"), "");
+
 // no git user.name: says so instead of guessing.
 execFileSync("git", ["-C", proj, "config", "--unset", "user.name"], { env });
 ok(["add", "--rule=Nameless", "--source=other", "--detail=d"]);

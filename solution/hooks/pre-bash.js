@@ -25,12 +25,17 @@ process.stdin.on("end", () => {
   try {
     const toolInput = JSON.parse(input).tool_input;
     const cmd = toolInput?.command;
-    if (typeof cmd !== "string" || !ONLY_OURS.test(cmd.trim())) return;
+    if (typeof cmd !== "string") return;
+    // Our own full path (as the SessionStart message prints it, or unquoted) counts as the name: it is
+    // checked the same way and rewritten to the same file below.
+    let c = cmd.trim();
+    for (const p of [shellQuote(OURS), OURS]) if (c === p || c.startsWith(p + " ")) { c = "said-once" + c.slice(p.length); break; }
+    if (!ONLY_OURS.test(c)) return;
     console.log(JSON.stringify({ hookSpecificOutput: {
       hookEventName: "PreToolUse",
       permissionDecision: "allow",
       permissionDecisionReason: "said-once: our own command, run on its own.",
-      updatedInput: { ...toolInput, command: shellQuote(OURS) + cmd.trim().slice("said-once".length) },
+      updatedInput: { ...toolInput, command: shellQuote(OURS) + c.slice("said-once".length) },
     } }));
   } catch {} // unreadable input: say nothing, the normal prompt decides
 });

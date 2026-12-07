@@ -8,8 +8,8 @@ const { findSecrets, knownValues, redact } = require(path.join(__dirname, "..", 
 
 const VERSION = "0.1.0";
 const USAGE = `usage:
-  said-once add     --rule='…' --source=KIND … [--why='…'] [--paths='a/**,b/*.ts'] [--ends='…']
-  said-once replace <id> --rule='…' [--source=KIND …] [--why='…'] [--paths='…'] [--ends='…']
+  said-once add     --rule='…' --source=KIND … [--why='…'] [--paths='a/**,b/*.ts'] [--ends='…'] [--replaces-claude-md='…']
+  said-once replace <id> --rule='…' [--source=KIND …] [--why='…'] [--paths='…'] [--ends='…'] [--replaces-claude-md='…']
   said-once retire  <id> [--why='…']
   said-once list    [--all]
 source kinds (where the rule came from):
@@ -17,11 +17,12 @@ source kinds (where the rule came from):
   --source=failed-command --command='the command' --detail='what went wrong, in your own words (no raw error output)'
   --source=claude-md      --quote='the line in CLAUDE.md'
   --source=other          --detail='where it came from'
+--replaces-claude-md='a line in CLAUDE.md, exactly': the rule contradicts that line, so said-once removes it.
 never put a secret's value (a key, token, password or .env value) in any field: say where it lives instead.`;
 const SECRET_HELP = `Never store a secret's value, in any field. Record where it lives instead, e.g. "the staging password is in .env.local as DB_PASSWORD".
 In a quote, write [secret removed] where the value was. In a command, use the variable ($DB_PASSWORD), not its value.`;
 const SRC = ["source", "quote", "command", "detail"];
-const FLAGS = { add: ["rule", "why", ...SRC, "paths", "ends"], replace: ["rule", "why", ...SRC, "paths", "ends"], retire: ["why"], list: ["all"] };
+const FLAGS = { add: ["rule", "why", ...SRC, "paths", "ends", "replaces-claude-md"], replace: ["rule", "why", ...SRC, "paths", "ends", "replaces-claude-md"], retire: ["why"], list: ["all"] };
 
 const fail = (msg) => { console.error(`said-once: ${msg}`); process.exit(1); };
 const git = (...args) => { try { return execFileSync("git", args, { stdio: ["ignore", "pipe", "ignore"] }).toString().trim(); } catch { return ""; } };
@@ -37,7 +38,7 @@ const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(
 function parseArgs(cmd, argv) {
   const flags = {}, pos = [];
   for (let i = 0; i < argv.length; i++) {
-    const m = argv[i].match(/^--([a-z]+)(?:=([\s\S]*))?$/);
+    const m = argv[i].match(/^--([a-z][a-z-]*)(?:=([\s\S]*))?$/);
     if (!m) { pos.push(argv[i]); continue; }
     if (!FLAGS[cmd].includes(m[1])) fail(`unknown option --${m[1]} for ${cmd}\n${USAGE}`);
     flags[m[1]] = m[2] !== undefined ? m[2] : m[1] === "all" ? true : argv[++i];
@@ -126,6 +127,28 @@ function sourceOf(fields) {
   return { kind, ...Object.fromEntries(NEEDS[kind].map((k) => [k, vals[k]])) };
 }
 
+// A CLAUDE.md line the new rule contradicts. Found before anything is written (none: refused), removed after
+// the rule is written, every copy of it. A list marker ("- ") on either side doesn't count.
+function claudeMdLine(flags) {
+  if (flags["replaces-claude-md"] === undefined) return null;
+  const bare = (s) => oneLine(s).replace(/^(?:[-*+]|\d+[.)])\s+/, "");
+  const want = bare(flags["replaces-claude-md"]);
+  if (!want) fail("--replaces-claude-md needs the line, as it is written in CLAUDE.md");
+  const hits = [];
+  for (const name of ["CLAUDE.md", path.join(".claude", "CLAUDE.md")]) {
+    const file = path.join(root, name);
+    if (!fs.existsSync(file)) continue;
+    const lines = fs.readFileSync(file, "utf8").split("\n");
+    const keepLines = lines.filter((l) => bare(l) !== want);
+    if (keepLines.length < lines.length) hits.push({ name, file, keepLines, text: oneLine(lines.find((l) => bare(l) === want)) });
+  }
+  if (!hits.length) fail(`no line in CLAUDE.md or .claude/CLAUDE.md reads: ${want}\nGive the line exactly as it is written there. Nothing was written.`);
+  return {
+    record: hits.map((h) => `${h.name} line "${h.text}" (removed from ${h.name})`).join("; "),
+    remove: () => hits.forEach((h) => { fs.writeFileSync(h.file, h.keepLines.join("\n")); console.log(`removed the contradicted line from ${h.name}`); }),
+  };
+}
+
 // Copy a rule into the archive as <id>.<n>.md with a new status (and extra lines), so old versions never overwrite each other.
 function archive(old, id, status, extra = "") {
   fs.mkdirSync(ARCHIVE, { recursive: true });
@@ -165,6 +188,7 @@ if (cmd === "add") {
   const rule = needRule(flags), source = sourceFrom(flags);
   const same = ruleFiles(RULES).find((r) => r.rule.toLowerCase() === rule.toLowerCase());
   if (same) fail(`this rule already exists as ${same.fields.Id} (use said-once replace ${same.fields.Id} to change it)`);
+  const cm = claudeMdLine(flags);
   const base = rule.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().split(" ").slice(0, 6).join("-") || "rule";
   let id = base;
   for (let n = 2; fs.existsSync(path.join(RULES, `${id}.md`)); n++) id = `${base}-${n}`;
@@ -176,8 +200,10 @@ if (cmd === "add") {
     source,
     paths: parsePaths(flags.paths || ""),
     ends: oneLine(flags.ends || "") || "no end set",
+    replaces: cm?.record,
   }));
   console.log(`added ${id}: ${path.relative(root, file)}`);
+  cm?.remove();
 } else if (cmd === "replace") {
   const id = pos[0], file = fileOf(id), old = read(file), rule = needRule(flags);
   // Source details not given now are kept from the old version, unless the kind changes.
@@ -193,6 +219,8 @@ if (cmd === "add") {
   };
   const before = { rule: old.rule, why: old.fields.Why, source: prev, paths: old.paths, ends: old.fields.Ends };
   const changed = Object.keys(next).filter((k) => JSON.stringify(next[k]) !== JSON.stringify(before[k]));
+  const cm = claudeMdLine(flags);
+  if (cm) changed.push("CLAUDE.md line");
   if (!changed.length) fail(`nothing to change: ${id} already says exactly that`);
   const where = archive(old, id, `replaced on ${today()} by ${who()} (current version: ${path.relative(root, file)})`);
   // "Said by" stays the original author: carried-over fields are theirs. The changer gets their own line;
@@ -201,9 +229,10 @@ if (cmd === "add") {
     id, ...next,
     by: old.fields["Said by"] || "unknown",
     changed: `${by} (changed: ${changed.join(", ")})`,
-    replaces: `"${old.rule}" (old version: ${where})`,
+    replaces: `"${old.rule}" (old version: ${where})${cm ? `; ${cm.record}` : ""}`,
   }));
   console.log(`replaced ${id}: ${path.relative(root, file)} (old version in ${where})`);
+  cm?.remove();
 } else if (cmd === "retire") {
   const id = pos[0], file = fileOf(id), old = read(file);
   const where = archive(old, id, `retired on ${today()} by ${who()}`, `\n- **Retired because:** ${oneLine(flags.why || "") || "reason not given"}`);
