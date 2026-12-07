@@ -5,11 +5,12 @@ const { execFileSync } = require("child_process");
 const fs = require("fs");
 const path = require("path");
 const { findSecrets, knownValues, redact } = require(path.join(__dirname, "..", "lib", "secrets.js"));
+const { read, ruleFiles, rulesDir, forbidsOf, noEditOf, forget } = require(path.join(__dirname, "..", "lib", "enforce.js"));
 
 const VERSION = "0.1.0";
 const USAGE = `usage:
-  said-once add     --rule='…' --source=KIND … [--why='…'] [--paths='a/**,b/*.ts'] [--ends='…'] [--replaces-claude-md='…']
-  said-once replace <id> --rule='…' [--source=KIND …] [--why='…'] [--paths='…'] [--ends='…'] [--replaces-claude-md='…']
+  said-once add     --rule='…' --source=KIND … [--why='…'] [--paths='a/**,b/*.ts'] [--ends='…'] [--forbid-command='regex'] [--no-edit='a/**'] [--replaces-claude-md='…']
+  said-once replace <id> --rule='…' [--source=KIND …] [--why='…'] [--paths='…'] [--ends='…'] [--forbid-command='…'] [--no-edit='…'] [--replaces-claude-md='…']
   said-once retire  <id> [--why='…']
   said-once list    [--all]
 source kinds (where the rule came from):
@@ -17,19 +18,23 @@ source kinds (where the rule came from):
   --source=failed-command --command='the command' --detail='what went wrong, in your own words (no raw error output)'
   --source=claude-md      --quote='the line in CLAUDE.md'
   --source=other          --detail='where it came from'
+--why='…': the reason they gave ("because …", "so that …"), never left in --rule.
+--forbid-command='regex': Bash commands that break the rule. --no-edit='a/**': files that must not be edited, by any tool: a Bash command naming them (or a folder holding them) counts unless it is plainly read-only.
+  Broken once: Claude is told. Again: blocked, until the rule is retired.
 --replaces-claude-md='a line in CLAUDE.md, exactly': the rule contradicts that line, so said-once removes it.
 never put a secret's value (a key, token, password or .env value) in any field: say where it lives instead.`;
 const SECRET_HELP = `Never store a secret's value, in any field. Record where it lives instead, e.g. "the staging password is in .env.local as DB_PASSWORD".
 In a quote, write [secret removed] where the value was. In a command, use the variable ($DB_PASSWORD), not its value.`;
 const SRC = ["source", "quote", "command", "detail"];
-const FLAGS = { add: ["rule", "why", ...SRC, "paths", "ends", "replaces-claude-md"], replace: ["rule", "why", ...SRC, "paths", "ends", "replaces-claude-md"], retire: ["why"], list: ["all"] };
+const RULE_FLAGS = ["rule", "why", ...SRC, "paths", "ends", "forbid-command", "no-edit", "replaces-claude-md"];
+const FLAGS = { add: RULE_FLAGS, replace: RULE_FLAGS, retire: ["why"], list: ["all"] };
 
 const fail = (msg) => { console.error(`said-once: ${msg}`); process.exit(1); };
 const git = (...args) => { try { return execFileSync("git", args, { stdio: ["ignore", "pipe", "ignore"] }).toString().trim(); } catch { return ""; } };
 const oneLine = (s) => String(s).replace(/\s+/g, " ").trim();
 
 const root = git("rev-parse", "--show-toplevel") || process.cwd(); // shortcut: outside git, cwd is the project root
-const RULES = path.join(root, ".claude", "rules", "said-once");
+const RULES = rulesDir(root);
 const ARCHIVE = path.join(root, ".claude", "said-once", "archive");
 const who = () => git("config", "user.name") || "unknown (git user.name not set)";
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
@@ -53,17 +58,7 @@ function parsePaths(s) {
   return list;
 }
 
-// A rule file: optional paths frontmatter, "# rule" title, then "- **Label:** value" lines.
-function read(file) {
-  const text = fs.readFileSync(file, "utf8");
-  const fields = {};
-  for (const m of text.matchAll(/^- \*\*([^*]+):\*\* (.*)$/gm)) fields[m[1]] = m[2];
-  const fm = text.match(/^---\n([\s\S]*?)\n---\n/);
-  const paths = fm ? [...fm[1].matchAll(/^\s+- (".*")$/gm)].map((m) => JSON.parse(m[1])) : [];
-  return { file, text, rule: (text.match(/^# (.*)$/m) || [])[1] || "", fields, paths };
-}
-
-function render({ id, rule, why, by, changed, source, paths, ends, replaces }) {
+function render({ id, rule, why, by, changed, source, paths, ends, forbids, noEdit, replaces }) {
   const front = paths.length ? `---\npaths:\n${paths.map((p) => `  - ${JSON.stringify(p)}`).join("\n")}\n---\n` : "";
   return `${front}# ${rule}
 
@@ -71,14 +66,13 @@ function render({ id, rule, why, by, changed, source, paths, ends, replaces }) {
 - **Said by:** ${by}
 ${changed ? `- **Changed by:** ${changed}\n` : ""}${sourceLines(source)}- **Applies to:** ${paths.length ? paths.join(", ") : "the whole project"}
 - **Ends:** ${ends}
-- **Status:** active
+${forbids ? `- **Forbids command:** /${forbids}/\n` : ""}${noEdit.length ? `- **Never edit:** ${noEdit.join(", ")}\n` : ""}- **Status:** active
 ${replaces ? `- **Replaces:** ${replaces}\n` : ""}- **Id:** ${id}
 
 _Managed by said-once. Change it with \`said-once replace ${id}\` or \`said-once retire ${id}\`, not by hand._
 `;
 }
 
-const ruleFiles = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith(".md")).sort().map((f) => read(path.join(dir, f))) : []);
 const fileOf = (id) => {
   if (!/^[a-z0-9-]+$/.test(id || "")) fail(`give the rule's id (see said-once list)\n${USAGE}`);
   const f = path.join(RULES, `${id}.md`);
@@ -86,6 +80,24 @@ const fileOf = (id) => {
   return f;
 };
 const needRule = (flags) => { if (!oneLine(flags.rule || "")) fail(`--rule is required\n${USAGE}`); return oneLine(flags.rule); };
+
+// A reason left in the rule or the quote, with no --why, is a reason lost: refuse. ("since" is left out: "since Monday".)
+const REASON = /\b(because|so that|otherwise)\b/i;
+function needWhy(why, ...texts) {
+  if (why !== "reason not given") return;
+  const hit = texts.map((t) => oneLine(t || "")).find((t) => REASON.test(t));
+  if (hit) fail(`their words give a reason ("${hit.match(REASON)[0]} …"): put it in --why='…' and keep only the rule in --rule. Nothing was written.`);
+}
+
+// A command pattern is a JS regex. One that matches every command would block all of Bash: refused.
+function forbidsFrom(v) {
+  const s = oneLine(v || "");
+  if (!s) return "";
+  let re;
+  try { re = new RegExp(s); } catch (e) { fail(`--forbid-command is not a valid regex: ${e.message}`); }
+  if (re.test("")) fail("--forbid-command matches every command: make it name what is forbidden, e.g. --forbid-command='\\bnpm publish\\b'");
+  return s;
+}
 
 // Where a rule came from: a fixed kind (shown as its label) plus the details that kind needs, and no others.
 const SOURCES = {
@@ -188,6 +200,9 @@ if (cmd === "add") {
   const rule = needRule(flags), source = sourceFrom(flags);
   const same = ruleFiles(RULES).find((r) => r.rule.toLowerCase() === rule.toLowerCase());
   if (same) fail(`this rule already exists as ${same.fields.Id} (use said-once replace ${same.fields.Id} to change it)`);
+  const why = oneLine(flags.why || "") || "reason not given";
+  needWhy(why, flags.rule, flags.quote);
+  const forbids = forbidsFrom(flags["forbid-command"]), noEdit = parsePaths(flags["no-edit"] || "");
   const cm = claudeMdLine(flags);
   const base = rule.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().split(" ").slice(0, 6).join("-") || "rule";
   let id = base;
@@ -196,10 +211,10 @@ if (cmd === "add") {
   const file = path.join(RULES, `${id}.md`);
   keep(file, render({
     id, rule, by,
-    why: oneLine(flags.why || "") || "reason not given",
-    source,
+    why, source,
     paths: parsePaths(flags.paths || ""),
     ends: oneLine(flags.ends || "") || "no end set",
+    forbids, noEdit,
     replaces: cm?.record,
   }));
   console.log(`added ${id}: ${path.relative(root, file)}`);
@@ -216,8 +231,11 @@ if (cmd === "add") {
     source: sourceFrom(src),
     paths: flags.paths !== undefined ? parsePaths(flags.paths) : old.paths,
     ends: kept("ends", "Ends", "no end set"),
+    forbids: flags["forbid-command"] !== undefined ? forbidsFrom(flags["forbid-command"]) : forbidsOf(old.fields),
+    noEdit: flags["no-edit"] !== undefined ? parsePaths(flags["no-edit"]) : noEditOf(old.fields),
   };
-  const before = { rule: old.rule, why: old.fields.Why, source: prev, paths: old.paths, ends: old.fields.Ends };
+  needWhy(next.why, flags.rule, flags.quote);
+  const before = { rule: old.rule, why: old.fields.Why, source: prev, paths: old.paths, ends: old.fields.Ends, forbids: forbidsOf(old.fields), noEdit: noEditOf(old.fields) };
   const changed = Object.keys(next).filter((k) => JSON.stringify(next[k]) !== JSON.stringify(before[k]));
   const cm = claudeMdLine(flags);
   if (cm) changed.push("CLAUDE.md line");
@@ -237,6 +255,7 @@ if (cmd === "add") {
   const id = pos[0], file = fileOf(id), old = read(file);
   const where = archive(old, id, `retired on ${today()} by ${who()}`, `\n- **Retired because:** ${oneLine(flags.why || "") || "reason not given"}`);
   fs.unlinkSync(file);
+  forget(root, id); // its count goes with it, so a new rule reusing the id starts from zero
   console.log(`retired ${id}: moved to ${where}`);
 } else if (cmd === "list") {
   const show = (r) => console.log(`${r.fields.Id}  [${r.fields.Status}]\n  rule: ${r.rule}\n  applies to: ${r.fields["Applies to"]}\n  ends: ${r.fields.Ends}\n`);

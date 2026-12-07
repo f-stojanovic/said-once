@@ -60,6 +60,25 @@ bad(["add", "--rule=y", "--source=other"], /--source=other needs --detail/);
 bad(["add", "--rule=y", "--source=claude-md", "--quote=l", "--command=c"], /--command does not go with/);
 assert.ok(!fs.existsSync(path.join(RULES, "y.md")), "a refused add writes nothing");
 
+// a reason in the quote or the rule, with no --why, is refused; with --why it is kept as the Why.
+bad(["add", "--rule=Don't edit CHANGELOG.md by hand", "--source=instruction", "--quote=don't touch the changelog because it is generated from them"], /give a reason \("because …"\): put it in --why/);
+bad(["add", "--rule=Squash commits so that the changelog stays clean", "--source=other", "--detail=d"], /"so that …"/);
+assert.ok(!fs.existsSync(path.join(RULES, "don-t-edit-changelog-md-by.md")), "a refused add writes nothing");
+ok(["add", "--rule=Don't edit CHANGELOG.md by hand", "--why=the changelog is generated from the commits", "--source=instruction", "--quote=don't touch the changelog because it is generated from them"]);
+assert.ok(rule("don-t-edit-changelog-md-by").includes("- **Why:** the changelog is generated from the commits\n"));
+bad(["replace", "use-pnpm-not-npm-2", "--rule=Use pnpm because npm breaks the lockfile"], /put it in --why/);
+
+// enforcement fields: a regex, checked; paths, checked; both written, carried over by replace, changed by it.
+bad(["add", "--rule=z", "--source=other", "--detail=d", "--forbid-command=npm (publish"], /not a valid regex/);
+bad(["add", "--rule=z", "--source=other", "--detail=d", "--forbid-command=.*"], /matches every command/);
+bad(["add", "--rule=z", "--source=other", "--detail=d", "--no-edit=../x/**"], /inside the project/);
+ok(["add", "--rule=Never publish from a laptop", "--source=other", "--detail=d", "--forbid-command=\\bnpm publish\\b", "--no-edit=dist/**, release.json"]);
+assert.ok(rule("never-publish-from-a-laptop").includes("- **Forbids command:** /\\bnpm publish\\b/\n- **Never edit:** dist/**, release.json\n- **Status:** active"), rule("never-publish-from-a-laptop"));
+ok(["replace", "never-publish-from-a-laptop", "--rule=Never publish from a laptop, use CI", "--why=CI signs the package"]);
+assert.ok(rule("never-publish-from-a-laptop").includes("- **Forbids command:** /\\bnpm publish\\b/\n- **Never edit:** dist/**, release.json\n"));
+ok(["replace", "never-publish-from-a-laptop", "--rule=Never publish from a laptop, use CI", "--forbid-command=", "--no-edit=dist/**"]);
+assert.ok(!rule("never-publish-from-a-laptop").includes("Forbids command") && rule("never-publish-from-a-laptop").includes("(changed: forbids, noEdit)"), rule("never-publish-from-a-laptop"));
+
 // bad input
 bad(["add"], /--rule is required/);
 bad(["add", "--rule=x", "--reason=y"], /unknown option --reason/);

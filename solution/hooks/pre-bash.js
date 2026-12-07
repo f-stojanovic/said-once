@@ -1,7 +1,9 @@
 #!/usr/bin/env node
-// PreToolUse(Bash): auto-approve our own said-once command and nothing else.
-// Any doubt means no output, so Claude Code shows its normal permission prompt. This hook never denies.
+// PreToolUse(Bash): auto-approve our own said-once command and nothing else, and never check it against a rule
+// (so a rule can always be retired). Any other command is checked against the rules' --forbid-command patterns:
+// no match means no output, so Claude Code shows its normal permission prompt.
 const path = require("path");
+const { check } = require(path.join(__dirname, "..", "lib", "enforce.js"));
 
 // One simple command: said-once plus words built from four kinds of part, each starting with its own
 // character, so this regex splits a word exactly as bash and zsh do:
@@ -23,14 +25,19 @@ let input = "";
 process.stdin.on("data", (c) => (input += c));
 process.stdin.on("end", () => {
   try {
-    const toolInput = JSON.parse(input).tool_input;
+    const { tool_input: toolInput, cwd } = JSON.parse(input);
     const cmd = toolInput?.command;
     if (typeof cmd !== "string") return;
     // Our own full path (as the SessionStart message prints it, or unquoted) counts as the name: it is
     // checked the same way and rewritten to the same file below.
     let c = cmd.trim();
     for (const p of [shellQuote(OURS), OURS]) if (c === p || c.startsWith(p + " ")) { c = "said-once" + c.slice(p.length); break; }
-    if (!ONLY_OURS.test(c)) return;
+    if (!ONLY_OURS.test(c)) {
+      const root = process.env.CLAUDE_PROJECT_DIR || cwd || process.cwd();
+      const out = check(root, { command: cmd, cwd: cwd || root });
+      if (out) console.log(JSON.stringify(out));
+      return;
+    }
     console.log(JSON.stringify({ hookSpecificOutput: {
       hookEventName: "PreToolUse",
       permissionDecision: "allow",
