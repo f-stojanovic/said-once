@@ -2,7 +2,7 @@
 
 A Claude Code plugin that keeps the rules you give Claude, so you only have to say them once.
 
-**Demo video:** LINK
+**Demo video:** [LINK](https://youtu.be/ygr8QiZxasc)
 
 ## What it does
 
