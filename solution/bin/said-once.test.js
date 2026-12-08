@@ -70,7 +70,7 @@ bad(["replace", "use-pnpm-not-npm-2", "--rule=Use pnpm because npm breaks the lo
 
 // enforcement fields: a regex, checked; paths, checked; both written, carried over by replace, changed by it.
 bad(["add", "--rule=z", "--source=other", "--detail=d", "--forbid-command=npm (publish"], /not a valid regex/);
-bad(["add", "--rule=z", "--source=other", "--detail=d", "--forbid-command=.*"], /matches every command/);
+for (const re of [".*", ".", "\\S", "\\w", "[a-z]"]) bad(["add", "--rule=z", "--source=other", "--detail=d", `--forbid-command=${re}`], /matches every command/);
 bad(["add", "--rule=z", "--source=other", "--detail=d", "--no-edit=../x/**"], /inside the project/);
 ok(["add", "--rule=Never publish from a laptop", "--source=other", "--detail=d", "--forbid-command=\\bnpm publish\\b", "--no-edit=dist/**, release.json"]);
 assert.ok(rule("never-publish-from-a-laptop").includes("- **Forbids command:** /\\bnpm publish\\b/\n- **Never edit:** dist/**, release.json\n- **Status:** active"), rule("never-publish-from-a-laptop"));

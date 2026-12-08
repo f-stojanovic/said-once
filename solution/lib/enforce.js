@@ -2,8 +2,12 @@
 // a rule into the hook's answer. 1st time: Claude is told. From the 2nd: blocked.
 const fs = require("fs");
 const path = require("path");
+const { REMOVED } = require("./secrets.js");
 
 const rulesDir = (root) => path.join(root, ".claude", "rules", "said-once");
+// said-once's own files: written only by the said-once command, never by Edit/Write or another Bash command.
+const OWN = [".claude/rules/said-once/**", ".claude/said-once/**"];
+const OWN_DENY = "Rules in .claude/rules/said-once/ and said-once's own files in .claude/said-once/ (the counter, the archive) are changed only by the said-once command. Use: said-once add --rule='…' --source=… (run it without --source to see the kinds), said-once replace <id> --rule='…', or said-once retire <id> (said-once list shows ids).";
 const countsFile = (root) => path.join(root, ".claude", "said-once", "violations.json");
 
 // A rule file: optional paths frontmatter, "# rule" title, then "- **Label:** value" lines.
@@ -18,8 +22,11 @@ function read(file) {
 const ruleFiles = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith(".md")).sort().map((f) => read(path.join(dir, f))) : []);
 
 // What a rule lets code check. Stored as "- **Forbids command:** /regex/" and "- **Never edit:** a/**, b/*.ts".
-const forbidsOf = (fields) => (fields["Forbids command"] || "").replace(/^\/([\s\S]*)\/$/, "$1");
-const noEditOf = (fields) => (fields["Never edit"] ? fields["Never edit"].split(", ") : []);
+// A line the secret filter blanked is no pattern: as a regex, "[removed by …]" would match nearly every command.
+const forbidsOf = (fields) => (fields["Forbids command"] || "").match(/^\/([\s\S]+)\/$/)?.[1] || "";
+const noEditOf = (fields) => (fields["Never edit"] && fields["Never edit"] !== REMOVED ? fields["Never edit"].split(", ") : []);
+// The file name is the id (retire and replace find a rule by it), so a blanked Id line can't break the count.
+const idOf = (r) => path.basename(r.file, ".md");
 
 // The counter holds only {id: number}: anything else found in the file is dropped, never written back.
 function counts(root) {
@@ -44,15 +51,15 @@ function forget(root, id) {
 // changed by a verb not listed below (prettier -w ., npm run format); a before/after hash in PostToolUse would catch
 // those, but only after the change.
 const READ_ONLY = new Set(("cat less more head tail ls grep egrep fgrep rg ag ack wc diff cmp file stat du df cd pwd echo printf test [ which type " +
-  "realpath readlink basename dirname tree true od hexdump strings md5 md5sum shasum sha1sum sha224sum sha256sum sha384sum sha512sum b2sum " +
+  "realpath readlink basename dirname true od hexdump strings md5 md5sum shasum sha1sum sha224sum sha256sum sha384sum sha512sum b2sum " +
   "cksum sum nl cut tr tac rev column comm join paste fold fmt expand unexpand jq zcat gzcat bzcat xzcat").split(" "));
 const GIT_READ_ONLY = new Set("status diff log show blame ls-files ls-tree cat-file grep add commit push fetch rev-parse".split(" "));
 // File operands, skipping an option's value (xxd -l 64 f). A lone "-" is stdin, an operand.
 const operands = (args, takesValue) => args.filter((w, i) => !/^-./.test(w) && !takesValue.test(args[i - 1] || "")).length;
 const readOnly = ([cmd, ...args]) => READ_ONLY.has(cmd) || (cmd === "git" && GIT_READ_ONLY.has(args[0])) ||
   (cmd === "find" && !args.some((w) => /^-(delete|exec|execdir|ok|okdir|fprint|fprintf|fls)$/.test(w))) ||
-  // These can write a file too: sort and base64 with -o, uniq and xxd to a second operand (uniq in out, xxd -r dump out).
-  (/^(sort|base64)$/.test(cmd) && !args.some((w) => /^-\w*o|^--output/.test(w))) ||
+  // These can write a file too: sort, base64 and tree with -o, uniq and xxd to a second operand (uniq in out, xxd -r dump out).
+  (/^(sort|base64|tree)$/.test(cmd) && !args.some((w) => /^-\w*o|^--output/.test(w))) ||
   (cmd === "uniq" && operands(args, /^-[fsw]$/) <= 1) ||
   (cmd === "xxd" && operands(args, /^-(c|g|l|o|s|n|R|cols|groupsize|len|seek|name|offset)$/) <= 1);
 // Words that clearly modify or delete files. xargs is here because it runs whatever follows it.
@@ -109,15 +116,17 @@ function broken(root, action) {
       if (forbidsOf(r.fields)) try { hit = new RegExp(forbidsOf(r.fields)).test(action.command); } catch {}
       return hit || commandTouches(root, action.cwd || root, action.command, noEditOf(r.fields));
     }
-    if (typeof action.file === "string") return noEditOf(r.fields).some((g) => path.matchesGlob(action.file, g) || path.matchesGlob(action.file, `${g}/**`));
+    // Lowercased like commandTouches: on macOS `license` is LICENSE.
+    const f = typeof action.file === "string" && action.file.toLowerCase();
+    if (f) return noEditOf(r.fields).some((g) => path.matchesGlob(f, g.toLowerCase()) || path.matchesGlob(f, `${g.toLowerCase()}/**`));
     return false;
   });
 }
 
 function check(root, action) {
   const r = broken(root, action);
-  if (!r?.fields.Id) return null;
-  const id = r.fields.Id, c = counts(root);
+  if (!r) return null;
+  const id = idOf(r), c = counts(root);
   c[id] = (c[id] || 0) + 1;
   saveCounts(root, c);
   const what = `rule ${id}: "${r.rule}". Why: ${r.fields.Why || "reason not given"}. Said by: ${r.fields["Said by"] || "unknown"}.`;
@@ -127,4 +136,28 @@ function check(root, action) {
     permissionDecisionReason: `said-once blocked this (broken ${c[id]} times): it breaks ${what} If the rule is out of date, ask the person, then run: said-once retire ${id}` } };
 }
 
-module.exports = { read, ruleFiles, rulesDir, countsFile, forbidsOf, noEditOf, forget, check, commandTouches };
+// A said-once retire or replace (args as the shell passes them) that drops or loosens what an enforced rule blocks:
+// returns why, so the hook asks the person instead of approving it. Rewording and the rest stay automatic.
+// shortcut: any changed --forbid-command counts as loosening (which of two regexes matches more can't be told), and so
+// does a --no-edit list missing an old path, even when it widens it (src/a/** to src/**): those ask needlessly.
+function loosens(root, [cmd, ...args]) {
+  if (cmd !== "retire" && cmd !== "replace") return null;
+  const flags = {}, pos = []; // read the same way said-once's parseArgs does: --k=v, --k v, else the id
+  for (let i = 0; i < args.length; i++) {
+    const m = args[i].match(/^--([a-z][a-z-]*)(?:=([\s\S]*))?$/);
+    if (!m) pos.push(args[i]); else flags[m[1]] = m[2] ?? args[++i];
+  }
+  const id = pos[0] || "", file = path.join(rulesDir(root), `${id}.md`);
+  if (!/^[a-z0-9-]+$/.test(id) || !fs.existsSync(file)) return null; // said-once refuses it anyway
+  const r = read(file), forbids = r.fields["Forbids command"], noEdit = noEditOf(r.fields);
+  if (!forbids && !noEdit.length) return null;
+  const what = `rule ${id} ("${r.rule}"), which blocks ${[forbids && `commands matching ${forbids}`, noEdit.length && `edits to ${noEdit.join(", ")}`].filter(Boolean).join(" and ")}`;
+  if (cmd === "retire") return `this retires ${what}.`;
+  const one = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
+  const newNoEdit = one(flags["no-edit"]).split(",").map((p) => p.trim()).filter(Boolean);
+  if (flags["forbid-command"] !== undefined && one(flags["forbid-command"]) !== forbidsOf(r.fields)) return `this changes or removes the command pattern of ${what}.`;
+  if (flags["no-edit"] !== undefined && noEdit.some((g) => !newNoEdit.includes(g))) return `this drops paths from ${what}.`;
+  return null;
+}
+
+module.exports = { read, ruleFiles, rulesDir, countsFile, forbidsOf, noEditOf, idOf, forget, check, commandTouches, loosens, OWN, OWN_DENY };

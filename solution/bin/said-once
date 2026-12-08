@@ -5,7 +5,7 @@ const { execFileSync } = require("child_process");
 const fs = require("fs");
 const path = require("path");
 const { findSecrets, knownValues, redact } = require(path.join(__dirname, "..", "lib", "secrets.js"));
-const { read, ruleFiles, rulesDir, forbidsOf, noEditOf, forget } = require(path.join(__dirname, "..", "lib", "enforce.js"));
+const { read, ruleFiles, rulesDir, forbidsOf, noEditOf, idOf, forget } = require(path.join(__dirname, "..", "lib", "enforce.js"));
 
 const VERSION = "0.1.0";
 const USAGE = `usage:
@@ -33,7 +33,9 @@ const fail = (msg) => { console.error(`said-once: ${msg}`); process.exit(1); };
 const git = (...args) => { try { return execFileSync("git", args, { stdio: ["ignore", "pipe", "ignore"] }).toString().trim(); } catch { return ""; } };
 const oneLine = (s) => String(s).replace(/\s+/g, " ").trim();
 
-const root = git("rev-parse", "--show-toplevel") || process.cwd(); // shortcut: outside git, cwd is the project root
+// The hooks use CLAUDE_PROJECT_DIR, and pre-bash.js hands it to the command it approves, so both use the same folder.
+// shortcut: run any other way (chained, by its path from a hook-less shell), it falls back to the git top level, then cwd.
+const root = process.env.CLAUDE_PROJECT_DIR || git("rev-parse", "--show-toplevel") || process.cwd();
 const RULES = rulesDir(root);
 const ARCHIVE = path.join(root, ".claude", "said-once", "archive");
 const who = () => git("config", "user.name") || "unknown (git user.name not set)";
@@ -89,13 +91,13 @@ function needWhy(why, ...texts) {
   if (hit) fail(`their words give a reason ("${hit.match(REASON)[0]} …"): put it in --why='…' and keep only the rule in --rule. Nothing was written.`);
 }
 
-// A command pattern is a JS regex. One that matches every command would block all of Bash: refused.
+// A command pattern is a JS regex. One that matches every command (or "", " " or "true") would block all of Bash: refused.
 function forbidsFrom(v) {
   const s = oneLine(v || "");
   if (!s) return "";
   let re;
   try { re = new RegExp(s); } catch (e) { fail(`--forbid-command is not a valid regex: ${e.message}`); }
-  if (re.test("")) fail("--forbid-command matches every command: make it name what is forbidden, e.g. --forbid-command='\\bnpm publish\\b'");
+  if (["", " ", "true"].some((c) => re.test(c))) fail("--forbid-command matches every command: make it name what is forbidden, e.g. --forbid-command='\\bnpm publish\\b'");
   return s;
 }
 
@@ -204,7 +206,10 @@ if (cmd === "add") {
   needWhy(why, flags.rule, flags.quote);
   const forbids = forbidsFrom(flags["forbid-command"]), noEdit = parsePaths(flags["no-edit"] || "");
   const cm = claudeMdLine(flags);
-  const base = rule.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().split(" ").slice(0, 6).join("-") || "rule";
+  const words = rule.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().split(" ").slice(0, 6);
+  // The id is a file name and the counter's key: one that looks like a secret (pin-react18-vue3-…) is shortened until it doesn't.
+  while (words.length && findSecrets(words.join("-"), known).length) words.pop();
+  const base = words.join("-") || "rule";
   let id = base;
   for (let n = 2; fs.existsSync(path.join(RULES, `${id}.md`)); n++) id = `${base}-${n}`;
   fs.mkdirSync(RULES, { recursive: true });
@@ -258,7 +263,7 @@ if (cmd === "add") {
   forget(root, id); // its count goes with it, so a new rule reusing the id starts from zero
   console.log(`retired ${id}: moved to ${where}`);
 } else if (cmd === "list") {
-  const show = (r) => console.log(`${r.fields.Id}  [${r.fields.Status}]\n  rule: ${r.rule}\n  applies to: ${r.fields["Applies to"]}\n  ends: ${r.fields.Ends}\n`);
+  const show = (r) => console.log(`${idOf(r).replace(/\.\d+$/, "")}  [${r.fields.Status}]\n  rule: ${r.rule}\n  applies to: ${r.fields["Applies to"]}\n  ends: ${r.fields.Ends}\n`);
   const active = ruleFiles(RULES);
   if (!active.length) console.log("no active rules");
   active.forEach(show);

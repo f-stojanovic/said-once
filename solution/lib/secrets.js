@@ -157,4 +157,4 @@ function redact(text, known = []) {
   return { text: clean.join("\n"), removed };
 }
 
-module.exports = { findSecrets, knownValues, redact };
+module.exports = { findSecrets, knownValues, redact, REMOVED };

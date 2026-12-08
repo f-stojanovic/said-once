@@ -104,7 +104,7 @@ for (const cmd of [APPEND, "printf '\\n'>>LICENSE", "echo x > ./LICENSE", `echo 
   "chmod -R a-w .", "tar -xf a.tar -C .",
   // Inspection tools that can also write: only when they would write the path.
   "xxd -r dump LICENSE", "xxd x LICENSE", "xxd - LICENSE", "uniq x LICENSE", "uniq - LICENSE", "sort -o LICENSE x", "sort x --output=LICENSE",
-  "base64 -i x -o LICENSE", "od -c x > LICENSE"])
+  "base64 -i x -o LICENSE", "od -c x > LICENSE", "tree -o LICENSE", "tree -a -o LICENSE ."])
   assert.ok(commandTouches(proj, proj, cmd, globs), `should count: ${cmd}`);
 for (const cmd of ["cat LICENSE", "head -5 LICENSE 2>&1", "grep MIT LICENSE > /dev/null", "ls -la", "ls src/gen", "git diff LICENSE", "git log -- LICENSE",
   "git add LICENSE", "git commit -m 'update LICENSE'", "find . -name LICENSE", "wc -l LICENSE | head -1", "cd src && ls gen", "npm test", "rm README.md",
@@ -116,8 +116,78 @@ for (const cmd of ["cat LICENSE", "head -5 LICENSE 2>&1", "grep MIT LICENSE > /d
   "tail -c 50 LICENSE | od -c | tail -5", "xxd LICENSE", "xxd -l 64 -c 16 LICENSE", "hexdump -C LICENSE | head", "stat LICENSE", "file LICENSE",
   "wc -c LICENSE", "md5 LICENSE", "md5sum LICENSE", "shasum -a 256 LICENSE", "sha256sum LICENSE", "cksum LICENSE", "strings LICENSE | sort | uniq -c",
   "sort -u LICENSE", "uniq LICENSE", "cut -c1-10 LICENSE | nl", "cat LICENSE | tr a-z A-Z | rev", "base64 -i LICENSE", "jq . src/gen/a.json",
-  "git cat-file -p HEAD:LICENSE | diff - LICENSE"])
+  "git cat-file -p HEAD:LICENSE | diff - LICENSE", "tree", "tree -L 2 src"])
   assert.ok(!commandTouches(proj, proj, cmd, globs), `should not count: ${cmd}`);
+
+// An id that looks like a secret is shortened when added, so its Id line is never blanked; and a blanked Id line
+// (a .env value that turns up later) still counts under the file name. Either way: told once, then blocked.
+cli("add", "--rule=Pin react18 vue3 node20 ts5 eslint9", "--source=other", "--detail=d", "--forbid-command=\\bnpm i\\b");
+const PIN = fs.readdirSync(path.join(proj, ".claude/rules/said-once")).find((f) => f.startsWith("pin-")).slice(0, -3);
+assert.ok(!fs.readFileSync(path.join(proj, `.claude/rules/said-once/${PIN}.md`), "utf8").includes("[removed"), PIN);
+assert.strictEqual(bash("npm i foo").permissionDecision, undefined);
+assert.strictEqual(bash("npm i foo").permissionDecision, "deny");
+const PINF = path.join(proj, `.claude/rules/said-once/${PIN}.md`);
+fs.writeFileSync(PINF, fs.readFileSync(PINF, "utf8").replace(/^- \*\*Id:\*\* .*$/m, "- **Id:** [removed by said-once: held a secret]"));
+assert.match(bash("npm i foo").permissionDecisionReason, new RegExp(`broken 3 times.*said-once retire ${PIN}`));
+cli("retire", PIN);
+
+// A Forbids line the secret filter blanked (its pattern holds a .env value that turned up later) blocks nothing,
+// rather than everything.
+cli("add", "--rule=Never deploy by hand", "--source=other", "--detail=d", "--forbid-command=deploy-2024x");
+fs.writeFileSync(path.join(proj, ".env"), "DEPLOY_KEY=deploy-2024x\n");
+cli("replace", "never-deploy-by-hand", "--rule=Never deploy by hand, ever");
+assert.ok(fs.readFileSync(path.join(proj, ".claude/rules/said-once/never-deploy-by-hand.md"), "utf8").includes("- **Forbids command:** [removed by said-once: held a secret]"));
+for (const cmd of ["ls", "git status", "npm test"]) assert.deepStrictEqual(bash(cmd), {}, cmd);
+fs.rmSync(path.join(proj, ".env"));
+cli("retire", "never-deploy-by-hand");
+
+// Never-edit paths match in any case, as macOS does (LICENSE and license are the same file).
+cli("add", "--rule=Do not edit LICENSE", "--source=other", "--detail=d", "--no-edit=LICENSE, Docs/**");
+for (const f of ["license", "License", "docs/a.md"]) { const d = edit(path.join(proj, f)); assert.match(d.additionalContext || d.permissionDecisionReason || "", /breaks rule do-not-edit-license/, f); }
+
+// Bash can't change said-once's own files either (the rules, the counter, the archive). Reading them is fine.
+for (const cmd of ["rm .claude/said-once/violations.json", "printf '' > .claude/rules/said-once/do-not-edit-license.md", "echo {} > .Claude/said-once/violations.json",
+  "cd .claude && rm -rf said-once", "mv .claude/said-once/archive /tmp/x", "rm -rf .claude", "sed -i '' s/a/b/ .claude/said-once/archive/x.1.md",
+  "node -e \"require('fs').writeFileSync('.claude/said-once/violations.json','{}')\"", "said-once list && rm .claude/said-once/violations.json"]) {
+  const d = bash(cmd);
+  assert.strictEqual(d.permissionDecision, "deny", cmd);
+  assert.match(d.permissionDecisionReason, /changed only by the said-once command/, cmd);
+}
+for (const cmd of ["cat .claude/said-once/violations.json", "ls .claude/rules/said-once", "git add .claude", "rm .claude/settings.local.json", "cp -r . /tmp/x", "npx prettier --write src"])
+  assert.doesNotMatch(bash(cmd).permissionDecisionReason || "", /changed only by the said-once command/, cmd);
+
+// said-once replace/retire stay automatic, unless they drop or loosen what an enforced rule blocks: then the person is asked.
+cli("add", "--rule=Never publish to npm, ever", "--source=other", "--detail=d", "--forbid-command=\\bnpm publish\\b", "--no-edit=dist/**, release.json");
+cli("add", "--rule=Prefer small commits", "--source=other", "--detail=d");
+const PUB = "never-publish-to-npm-ever";
+for (const cmd of [`said-once retire ${PUB}`, `said-once replace ${PUB} --rule='x' --forbid-command=`, `said-once replace ${PUB} --rule='x' --forbid-command='npm publish --dry'`,
+  `said-once replace ${PUB} --rule='x' --no-edit='dist/**'`, `said-once replace ${PUB} --rule='x' --no-edit ''`, `said-once replace --rule='x' --no-edit=release.json ${PUB}`]) {
+  const d = bash(cmd);
+  assert.strictEqual(d.permissionDecision, "ask", cmd);
+  assert.match(d.permissionDecisionReason, /never-publish-to-npm-ever.*blocks commands matching \/\\bnpm publish\\b\/ and edits to dist\/\*\*, release\.json/, cmd);
+  assert.match(d.updatedInput.command, /^CLAUDE_PROJECT_DIR=/, cmd);
+}
+for (const cmd of [`said-once replace ${PUB} --rule='Never publish to npm from a laptop'`, `said-once replace ${PUB} --rule='x' --forbid-command '\\bnpm publish\\b'`,
+  `said-once replace ${PUB} --rule='x' --no-edit='release.json, dist/**, build/**'`, `said-once replace ${PUB} --rule='x' --why='CI signs it' --paths='src/**'`,
+  "said-once retire prefer-small-commits", "said-once retire no-such-rule", "said-once list"])
+  assert.strictEqual(bash(cmd).permissionDecision, "allow", cmd);
+
+// The command and the hooks use the same folder: Claude Code opened in a package of a monorepo (git top level above
+// it), or in a folder outside git, with the Bash tool cd'd into a subfolder. The approved command is run the way the
+// Bash tool runs it: no CLAUDE_PROJECT_DIR in its environment.
+const { CLAUDE_PROJECT_DIR: _, ...bashEnv } = env;
+const mono = path.join(tmp, "mono"), plain = path.join(tmp, "plain");
+execFileSync("git", ["init", "-q", mono], { env });
+for (const project of [path.join(mono, "app"), plain]) {
+  fs.mkdirSync(path.join(project, "src"), { recursive: true });
+  const hookEnv = { ...env, CLAUDE_PROJECT_DIR: project }, sub = path.join(project, "src");
+  const run = (name, tool_input) => JSON.parse(execFileSync(process.execPath, [path.join(SOL, "hooks", name)], { input: JSON.stringify({ tool_input, cwd: sub }), env: hookEnv }).toString() || "{}").hookSpecificOutput || {};
+  const approved = run("pre-bash.js", { command: "said-once add --rule='never edit the NOTICE' --source=other --detail=d --no-edit=NOTICE" });
+  execFileSync("bash", ["-c", approved.updatedInput.command], { cwd: sub, env: bashEnv });
+  assert.ok(fs.existsSync(path.join(project, ".claude/rules/said-once/never-edit-the-notice.md")), project);
+  assert.match(run("pre-write.js", { file_path: path.join(project, "NOTICE") }).additionalContext || "", /never-edit-the-notice/, project);
+}
+assert.ok(!fs.existsSync(path.join(mono, ".claude")), "nothing written at the git top level");
 
 fs.rmSync(tmp, { recursive: true });
 console.log("enforce: all checks passed");
