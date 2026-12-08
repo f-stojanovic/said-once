@@ -30,7 +30,7 @@ assert.match(ok(["add", "--rule=Leave src/checkout alone until the redesign is m
 const a = rule("leave-src-checkout-alone-until-the");
 assert.ok(a.startsWith('---\npaths:\n  - "src/checkout/**"\n  - "lib/*.ts"\n---\n# Leave src/checkout alone until the redesign is merged\n'), a);
 for (const line of ["- **Why:** the redesign PR rewrites it", `- **Said by:** Ada Tester, ${today}`, "- **Source:** the person's instruction in a session\n- **Their words:** \"don't touch checkout, it's being redesigned\"\n",
-  "- **Applies to:** src/checkout/**, lib/*.ts", "- **Ends:** when the redesign PR is merged", "- **Status:** active"]) assert.ok(a.includes(line), line);
+  "- **Applies to:** src/checkout/**, lib/*.ts", "- **Ends:** when the redesign PR is merged (not checked automatically: not a date, tag, branch or path)", "- **Status:** active"]) assert.ok(a.includes(line), line);
 
 // add with only the rule and its source: nothing invented, no frontmatter. --flag value form works too.
 ok(["add", "--rule", "Use pnpm,\nnot npm", "--source", "claude-md", "--quote", "We use pnpm."]);
@@ -46,6 +46,9 @@ assert.ok(rule("use-pnpm-not-npm-2").includes("- **Source:** other\n- **Details:
 // a failed command: the command and what went wrong in Claude's own words; never an error-output quote.
 ok(["add", "--rule=Run tests with pnpm test, not npm test", "--source=failed-command", "--command=npm test", "--detail=npm can't find the workspace packages"]);
 assert.ok(rule("run-tests-with-pnpm-test-not").includes('- **Source:** a command that failed\n- **Command:** "npm test"\n- **What went wrong:** npm can\'t find the workspace packages\n'));
+// a lesson's why is what went wrong, and Claude learned it in Ada's session: nobody said it.
+assert.ok(rule("run-tests-with-pnpm-test-not").includes(`- **Why:** npm can't find the workspace packages\n- **Learned by:** Claude, from a command that failed in Ada Tester's session, ${today}\n`), rule("run-tests-with-pnpm-test-not"));
+assert.ok(!/Said by|reason not given/.test(rule("run-tests-with-pnpm-test-not")));
 bad(["add", "--rule=y", "--source=failed-command", "--command=npm test", "--detail=d", "--quote=Error: token=abc"], /--quote does not go with --source=failed-command \(don't store error output/);
 bad(["add", "--rule=y", "--source=failed-command", "--command=npm test"], /--source=failed-command needs --detail/);
 bad(["add", "--rule=y", "--source=failed-command", "--detail=d"], /needs --command/);
@@ -122,7 +125,7 @@ assert.ok(r2.includes("- **Their words:** \"don't touch checkout, it's being red
 const FC = "run-tests-with-pnpm-test-not";
 ok(["replace", FC, "--rule=Run tests with pnpm test", "--detail=npm skips the workspace packages"]);
 assert.ok(rule(FC).includes('- **Command:** "npm test"\n- **What went wrong:** npm skips the workspace packages\n'), rule(FC));
-assert.ok(rule(FC).includes("(changed: rule, source)"), rule(FC));
+assert.ok(rule(FC).includes("(changed: rule, why, source)") && rule(FC).includes("- **Why:** npm skips the workspace packages\n- **Learned by:** Claude"), rule(FC));
 bad(["replace", FC, "--rule=z", "--quote=Error: token=abc"], /--quote does not go with --source=failed-command/);
 ok(["replace", FC, "--rule=Run tests with pnpm test", "--source=instruction", "--quote=use pnpm test"]);
 assert.ok(rule(FC).includes("- **Source:** the person's instruction in a session\n- **Their words:** \"use pnpm test\"\n") && !rule(FC).includes("Command"), rule(FC));

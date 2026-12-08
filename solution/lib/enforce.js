@@ -129,7 +129,7 @@ function check(root, action) {
   const id = idOf(r), c = counts(root);
   c[id] = (c[id] || 0) + 1;
   saveCounts(root, c);
-  const what = `rule ${id}: "${r.rule}". Why: ${r.fields.Why || "reason not given"}. Said by: ${r.fields["Said by"] || "unknown"}.`;
+  const what = `rule ${id}: "${r.rule}". Why: ${r.fields.Why || "reason not given"}. ${r.fields["Learned by"] ? `Learned by: ${r.fields["Learned by"]}` : `Said by: ${r.fields["Said by"] || "unknown"}`}.`;
   if (c[id] === 1) return { hookSpecificOutput: { hookEventName: "PreToolUse",
     additionalContext: `said-once: this breaks ${what} This first time it was let through; the next time it will be blocked. The person may want it undone.` } };
   return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny",
@@ -157,6 +157,9 @@ function loosens(root, [cmd, ...args]) {
   const newNoEdit = one(flags["no-edit"]).split(",").map((p) => p.trim()).filter(Boolean);
   if (flags["forbid-command"] !== undefined && one(flags["forbid-command"]) !== forbidsOf(r.fields)) return `this changes or removes the command pattern of ${what}.`;
   if (flags["no-edit"] !== undefined && noEdit.some((g) => !newNoEdit.includes(g))) return `this drops paths from ${what}.`;
+  // A new end (a date already close, a path about to go) can end the block, so any change asks. The note said-once adds is ignored.
+  const oldEnds = (r.fields.Ends || "").replace(/ \((?:checked by said-once|not checked automatically): [^()]*\)$/, "");
+  if (flags.ends !== undefined && one(flags.ends) !== (oldEnds === "no end set" ? "" : oldEnds)) return `this changes when ${what} ends.`;
   return null;
 }
 
