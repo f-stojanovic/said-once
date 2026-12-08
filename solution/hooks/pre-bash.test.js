@@ -39,7 +39,7 @@ for (const cmd of [
 // plugin sits in a folder whose name has a space and a quote. Other tool input fields are kept.
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "said-once-test-"));
 const plugin = path.join(tmp, "my plug'in");
-fs.cpSync(path.join(__dirname, ".."), plugin, { recursive: true });
+execFileSync("cp", ["-R", path.join(__dirname, ".."), plugin]); // not fs.cpSync: Node 16.7+, and the suite runs on 16.0
 fs.mkdirSync(path.join(tmp, "fake"));
 fs.writeFileSync(path.join(tmp, "fake", "said-once"), "#!/bin/sh\necho FAKE\n", { mode: 0o755 });
 const d = decision("said-once --version", path.join(plugin, "hooks", "pre-bash.js"));

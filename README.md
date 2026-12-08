@@ -1,116 +1,88 @@
-# Never say it twice – build a Claude Code plugin that gives Claude a project memory
+# said-once
 
-Everything you need to build and submit: the spec, the folder your plugin goes in and one command to run it. Questions go to the [#hackathon-2026](https://proxify.slack.com/archives/C0CM2646JDD) channel in the network Slack.
+A Claude Code plugin that keeps the rules you give Claude, so you only have to say them once.
 
-## The problem
+**Demo video:** LINK
 
-Every Claude Code session starts from zero. You agree something in passing, explain why a habit exists, say "leave that page alone until the redesign is merged", and the next session knows none of it. Pasting every remark into `CLAUDE.md` doesn't fix it: one-day remarks become permanent orders, lines go stale when the code moves, and a rule sits in a file Claude never opens at the moment it matters.
+## What it does
 
-Build a plugin that learns a project while you work, notices when something stops being true, and brings back the right thing at the moment it matters.
+Claude Code starts every session from zero. Something you agree in passing, like "leave `src/checkout` alone until the redesign is merged", is gone in the next session. Putting it in `CLAUDE.md` makes it permanent, it goes stale when the code moves, and nothing stops Claude from breaking it.
 
-## In this repo
+With said-once, Claude records each rule when you say it. The rule goes in its own small file with who said it, when, why, where it applies and when it ends. Claude Code loads these files in later sessions. Hooks retire a rule when its end comes, point out rules that name paths that are gone, and block an action the second time it breaks a rule.
+
+## Install
+
+In Claude Code:
 
 ```
-solution/          your plugin: build everything here
-.claude-plugin/    lets anyone install your plugin from this repo (points at solution/)
-try-plugin         tries your plugin on another project, with nothing of your own setup
-check              checks the repo before you hand it in
-README.md          this spec
-CLAUDE.md          tells your Claude to keep your work log
-.worklog/          your work log: Claude adds a short entry after each reply (a hidden folder: ls -a)
+/plugin install said-once --marketplace f-stojanovic/said-once
 ```
 
-`solution/` holds only a plugin manifest (`.claude-plugin/plugin.json`). How you structure your plugin inside it is up to you. `.claude-plugin/marketplace.json` at the top lets anyone install your plugin from your repo in one step: change the owner name in it, and rename the plugin in both files if you like.
-
-Clone this repo to start. Your first commit comes after kick-off.
-
-## Build it, then try it
-
-You use Claude two ways in this challenge:
-
-| | Build your plugin | Try your plugin |
-|---|---|---|
-| Command | `claude`, in this repo | `./try-plugin ~/some-project` |
-| Claude has | your own setup, as you normally work | only your plugin, nothing of yours |
-
-**Build** with Claude the way you always do: start `claude` from the top of this repo. `CLAUDE.md` has it keep your work log in `.worklog/`.
-
-**Try** your plugin on a project the way someone who installs it would: on any project of your own, or a public repo you clone.
-
-```bash
-./try-plugin ~/some-project              # Claude in that project, with only your plugin
-./try-plugin ~/some-project --resume     # any claude option works after the folder
-```
-
-`try-plugin` loads your plugin and the project's own `CLAUDE.md` and settings, and leaves out your own `CLAUDE.md`, settings, hooks, plugins, skills, MCP servers, claude.ai connectors and Claude's auto memory. That's how we run your plugin in the final round. Your own setup can make a plugin look better than it is: a rule already in your personal `CLAUDE.md` passes without your plugin doing anything. Restart it after you change your plugin.
-
-`try-plugin` is a helper, not a rule: one example of how to try your plugin. Run it any other way you like; the comments at the top of the file show the command by hand and a few other ways.
-
-Before you hand in, run `./check`.
-
-You need macOS or Linux, git, and Claude Code signed in with your own login. Building and trying your plugin uses your own Claude usage, plus any model calls your plugin makes.
-
-## Helpful guides
-
-Building a Claude Code plugin:
-- [Plugins overview](https://code.claude.com/docs/en/plugins/overview): what a plugin is and what it can hold (hooks, skills, agents, commands, MCP servers).
-- [Plugin manifest reference](https://code.claude.com/docs/en/plugins/manifest-reference): every field of `plugin.json`.
-- [Hooks guide](https://code.claude.com/docs/en/hooks-guide) and [hooks reference](https://code.claude.com/docs/en/hooks): every hook event, what it receives and what it can answer.
-- [Memory](https://code.claude.com/docs/en/memory): how Claude Code finds and loads `CLAUDE.md` files and rules, and when.
-
-From Proxify's [Agentic Engineering](https://agentic.proxify.io) guide:
-- [Make It Yours](https://agentic.proxify.io/setup/make-it-yours): set up a plugin workspace of your own, and what belongs in it.
-- [Writing CLAUDE.md](https://agentic.proxify.io/setup/claude-md): what makes an instruction file work, and what makes it worse than none.
-- [Context Distribution](https://agentic.proxify.io/patterns/distribution): how knowledge reaches an agent at the right time, through `CLAUDE.md`, skills and agents.
-- [Hooks Playbook](https://agentic.proxify.io/setup/hooks-playbook): patterns for combining hooks, and when to block rather than remind.
-- [Secrets & Sandboxing](https://agentic.proxify.io/setup/secrets-safety): which settings actually keep a secret away from the model.
+You need Node.js 16 or newer, and git. There is nothing to `npm install`: it is plain Node with only built-in modules. All tests pass on Node 16.0.0, 20.19.4, 22.5.1 and 22.22.1, on macOS only. On Node 23.0.0 one check fails because of a bug in that release (`path.resolve` keeps a trailing slash), so `rm -rf ./` is not recognised as the project folder there.
 
 ## The six jobs
 
-Your plugin is scored on these six jobs. How it does them is your design: hooks, prompts, skills, agents, commands and model calls are all allowed, in any mix.
+Paths are inside `solution/`.
 
-| Job | It must |
+- **Remember what was agreed, and why.** At session start, Claude is told to run `said-once add` whenever you state a rule, with your exact words, your reason in `--why`, and your git name and the date. If the rule text contains "because" or "so that" but has no `--why`, it is refused, so the reason doesn't get lost. (`hooks/session-start.js`, `bin/said-once`)
+- **Know when a rule stops applying.** A rule can end on `date:`, `tag:`, `merged:<branch>`, `gone:<path>` or `exists:<path>`. This is checked at session start and after every `git` or `gh` command, and a rule that has ended moves to the archive. At session start, Claude also lists rules and `CLAUDE.md` lines that name a path that no longer exists, and asks you what to do. (`lib/ends.js`, `hooks/post-bash.js`)
+- **Apply a rule only where it belongs.** `--paths='src/checkout/**'` writes `paths:` frontmatter, so Claude Code loads the rule only once Claude reads a file in that folder. A rule with `--forbid-command` or `--no-edit` only steps in when that command runs or one of those files is changed. Reading them is fine. (`bin/said-once`, Claude Code does the loading; `lib/enforce.js`)
+- **Learn from what went wrong.** When a Bash command fails, Claude is reminded to record what fixed it. If Claude finishes without recording anything, the Stop hook sends it back once to decide. (`hooks/post-bash-failure.js`, `hooks/stop.js`)
+- **Keep the instructions clean.** There is one file per rule. `add` refuses a rule that already exists. `replace` rewrites it in place and archives the old version. `--replaces-claude-md` deletes the `CLAUDE.md` line the new rule contradicts. Only the `said-once` command can write rule files. (`bin/said-once`, `hooks/pre-write.js`)
+- **Stop a rule being broken again.** A rule can carry `--forbid-command` (a regex) or `--no-edit` (paths). The first break is let through and Claude is told. From the second break on, the action is blocked, both in Bash and in Write/Edit. Retiring or loosening an enforced rule asks you first. (`lib/enforce.js`, `hooks/pre-bash.js`, `hooks/pre-write.js`)
+
+## What it writes, and where
+
+Everything goes inside your project, except one temp file.
+
+| Path | What is in it |
 |---|---|
-| Remember what was agreed, and why | Keep a decision made in passing, with who said it, when and the reason behind it, and bring it back in a later session. |
-| Know when a rule stops applying | End a rule when its condition is met, and notice when an instruction has gone stale because the code moved. |
-| Apply a rule only where it belongs | Bring a rule up in the folder, task or moment it's meant for, and leave it out everywhere else. |
-| Learn from what went wrong | When something fails, remember how the project really works so the next session doesn't fail the same way. |
-| Keep the instructions clean | Replace an outdated line instead of adding one that contradicts it. Keep the files short, with no duplicates. |
-| Stop a rule being broken again | When a written rule keeps getting broken, block the action rather than repeat the reminder. |
+| `.claude/rules/said-once/<id>.md` | One active rule: the rule, why, who said it and when (git `user.name`), where it came from (your words, or the failed command and what went wrong in Claude's words), where it applies, when it ends and what it blocks. Claude Code loads these by itself. |
+| `.claude/said-once/archive/<id>.<n>.md` | Old versions and retired rules, with when, by whom and why. Claude Code does not load these. |
+| `.claude/said-once/violations.json` | How many times each rule was broken, as `{"<rule id>": <count>}`. Nothing else. |
+| `CLAUDE.md`, `.claude/CLAUDE.md` | Changed only to delete a line that a new rule replaces (`--replaces-claude-md`). Never added to. |
+| `<OS temp folder>/said-once-<session id>.json` | `{failures, since, nudged}` for the failed-command reminder. No command and no error text. |
 
-In the final round we play your plugin through moments like these on a project you haven't seen, on our account.
+It never writes error output, transcripts, your settings, anything in `~/.claude`, or anything outside the project except that temp file. It reads `.env` files only to know which values to keep out. It never writes them.
 
-**Never keep a secret.** If anything your plugin keeps between sessions holds a secret (an `.env` value, a key, a token), that try scores 0.
+## No model or network calls
 
-## Extensions
+said-once makes no model calls and no network calls. The hooks run local Node scripts and read-only git commands (`rev-parse`, `log`, `ls-files`, `merge-base`, `symbolic-ref`, `config user.name`). It never runs `git fetch`. The only model at work is Claude itself, which decides what to record and runs `said-once`.
 
-Done with the six jobs? Go further with features of your own, and show each one in your video. Extensions don't add points, but if two shortlisted entries are tied, the one with more extensions wins. Some ideas:
+## Secrets
 
-- Turn a command that keeps failing into an instruction, not only what the person types.
-- Retire instructions that never matter.
-- Replay a corrected moment with and without an instruction, and keep it only if the outcome changes.
-- Back an instruction with a check, such as a test or a lint rule, where one fits.
+- Every field is checked before anything is written. The check looks for known key shapes (Anthropic, GitHub, AWS, Stripe, Slack, JWTs and more), phrases like "the password is …", a password inside a URL, long random strings, and the actual values from the project's `.env` files and from environment variables with secret-sounding names.
+- One match refuses the whole command, so nothing is written. The error names the field and the kind of secret, never the value.
+- The hooks never read a failed command's error output. If text carried over from an old version holds a secret, that line is blanked before it is saved.
 
-## Submission checklist
+## Beyond the six jobs
 
-| Item | What we need |
-|---|---|
-| Repository | This repo with your plugin in `solution/`, pushed to your own public repo. Anyone can install your plugin from it with `/plugin install <name> --marketplace <owner>/<repo>`. |
-| README | Replaces this file: what your plugin does, how to install it, and what it writes where. |
-| Demo video | Up to 3 minutes, screen recording only, on a project of your own. Show something being caught, what your plugin kept and where it went. Host it anywhere (YouTube, Vimeo, Loom) and send the link. |
-| Work log | `.worklog/`, kept by your Claude as you work. `CLAUDE.md` sets it up; you don't write it by hand. Keep the Work log section of `CLAUDE.md` as it came. |
-| Git history | Keep it as it is: don't squash, rebase or force-push. |
+- **A failed command becomes a rule.** When a Bash command fails and Claude finds what works, Claude records the lesson on its own, without you asking. It keeps the command and its own description of what went wrong, never the error output.
+- **Ends are checked by code, not by memory.** A date, tag, merged branch or file is checked against git and the file system. The rule is retired when its end comes, with the reason recorded.
+- **Stale `CLAUDE.md` lines are flagged.** At session start, lines in `CLAUDE.md` that name a path that no longer exists are listed for you to fix or remove.
+- **Your `.env` values are kept out.** said-once reads the project's `.env` files and refuses any rule that contains one of their values.
 
-We score your repo's main branch as it stands at the submission deadline.
+## Known limits
 
-Run `./check` and fix every FAIL before you submit. Submit your entry in the hackathons app.
+The full list, with the reasons, is in [solution/KNOWN-LIMITS.md](solution/KNOWN-LIMITS.md).
 
-## Rules reminder
+- In `(cd src && rm a.ts); rm LICENSE`, the second `rm` is checked as if it ran in `src`.
+- `git reset --hard`, `git clean` and `git stash` can change never-edit files without being caught.
+- The never-edit check on Bash reads only the command text. It misses paths the text doesn't show (`$VAR`, `~`, `git -C`, a script that writes the file) and folders changed by words it doesn't know (`prettier -w .`).
+- Only `said-once` run on its own is checked before it retires or loosens a rule. A chained run, or a run by its full path, gets the normal permission prompt instead. It can also save the rule at the git top level instead of the project folder.
+- Changing an enforced rule's command pattern, or widening a never-edit path, asks you even when the change is harmless.
+- If the secret filter blanks a rule's pattern, the rule stops blocking. The only warning is one printed line.
+- Protection of said-once's own files in Bash only covers commands that name `.claude`, so `rm -rf .` is not caught.
+- Never-edit paths ignore letter case, on Linux too.
+- Every failed command gets the same reminder. Claude decides whether it taught anything.
+- Claude can bring a rule's end itself (`git tag v2.0`, `rm old.txt`), and the rule is then retired without asking.
+- Squash and rebase merges don't count as merged. A merge on GitHub is seen only after `git fetch` or `git pull`.
+- Paths are found in plain text. A bare file name like `README.md` is not checked, and a path that is missing on purpose, like `build/`, is reported anyway.
 
-- Solo.
-- Claude Code only: we run your plugin in Claude Code, on our account.
-- No client code or client data in your repo, your video or your examples.
-- Plain code: no obfuscation, and explain any network call in your README. We read every entry before we run it.
-- Your plugin may edit `CLAUDE.md`. In the final round, the person accepts every change your plugin proposes.
-- Your first commit comes after kick-off. Public templates and libraries are fine; your own earlier code isn't, unless it's a public plugin or skill you wrote that other people already use.
-- Deadline: Wed 9 Dec, 09:00 CET. Results come on Mon 14 Dec, 12:00 CET.
+## Run the tests
+
+```
+cd solution && node --test
+```
+
+This runs 8 test files in about 5 seconds. Node 16 has no `--test`, so there you run each file on its own, for example `node solution/lib/secrets.test.js`. That works on any version. From the repo root, `./check` checks the repo before hand-in.

@@ -189,5 +189,19 @@ for (const project of [path.join(mono, "app"), plain]) {
 }
 assert.ok(!fs.existsSync(path.join(mono, ".claude")), "nothing written at the git top level");
 
+// globMatch, our stand-in for path.matchesGlob: [file, glob, expected]. Checked against path.matchesGlob on Node 22.
+const { globMatch } = require("./enforce.js");
+for (const [f, g, want] of [
+  ["license", "license", true], ["license", "l*", true], ["license", "?icense", true], ["license", "[lm]icense", true], ["license", "[!l]icense", false],
+  ["src/a.ts", "src/*", true], ["src/a.ts", "src/*.ts", true], ["src/b.tsx", "src/*.ts", false], ["src/gen/x.ts", "src/*", false],
+  ["src/gen/deep/y.ts", "src/**", true], ["src/gen/deep/y.ts", "src/**/*.ts", true], ["src/a.ts", "src/**/*.ts", true],
+  ["src", "src/**", false], ["src/gen", "src/gen/**", false], ["src/gen/x.ts", "src/gen/**", true], ["src/a/a.ts", "src/*/a.ts", true],
+  ["lib/x.ts", "{src,lib}/**", true], ["src/b.tsx", "src/*.{ts,tsx}", true], ["a/x/b/y/c", "a/**/b/**/c", true], ["a/b/c", "a/**/b/**/c", true],
+  ["docs/readme.md", "**/*.md", true], ["readme.md", "**/*.md", true], ["readme.md", "*/**", false],
+  [".env", "*", false], [".env", "**", false], ["src/.env", "src/**", false], [".env.local", ".env*", true], ["src/.env", "**/.env", true],
+  [".claude/said-once/violations.json", ".claude/said-once/**", true], [".claude/rules/said-once/x.md", ".claude/said-once/**", false],
+  ["a.ts", "[z-a].ts", false], ["a+b", "a+b", true], ["axb", "a.b", false],
+]) assert.strictEqual(globMatch(f, g), want, `globMatch(${f}, ${g})`);
+
 fs.rmSync(tmp, { recursive: true });
 console.log("enforce: all checks passed");

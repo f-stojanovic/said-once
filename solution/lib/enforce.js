@@ -68,6 +68,39 @@ const GIT_MODIFIES = new Set("checkout restore switch reset clean stash apply am
 const modifies = (words) => words.some((w, i) => MODIFIES.has(w) || (w === "git" && GIT_MODIFIES.has(words[i + 1])) ||
   (/^(sed|perl|ruby)$/.test(w) && words.slice(i + 1).some((x) => /^-\w*i|^--in-place/.test(x))));
 
+// Glob matching for rule paths and command words, in place of path.matchesGlob (experimental, and missing before
+// Node 20.17): * ? [a-z] [!a] within one part, ** as a whole part (any number of parts), {a,b}. As in the shell, a
+// wildcard skips a name starting with "." unless the pattern part starts with "." too. Case-sensitive: callers lowercase.
+// shortcut: no extglob (+(a|b)), escapes (\*) or nested braces; such a part matches nothing. Add them if rules need them.
+const expandBraces = (g) => {
+  const m = g.match(/\{([^{}]*,[^{}]*)\}/);
+  return m ? m[1].split(",").flatMap((a) => expandBraces(g.slice(0, m.index) + a + g.slice(m.index + m[0].length))) : [g];
+};
+function partMatch(pat, name) {
+  if (name[0] === "." && pat[0] !== ".") return false;
+  let re = "";
+  for (let i = 0; i < pat.length; i++) {
+    const c = pat[i], close = c === "[" ? pat.indexOf("]", i + 2) : -1;
+    if (c === "*") re += ".*";
+    else if (c === "?") re += ".";
+    else if (close > 0) { re += `[${pat.slice(i + 1, close).replace(/^[!^]/, "^").replace(/\\/g, "\\\\")}]`; i = close; }
+    else re += c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+  try { return new RegExp(`^${re}$`).test(name); } catch { return false; } // a bad range like [z-a]
+}
+function globMatch(file, glob) {
+  const f = file.split("/");
+  return expandBraces(glob).some((g) => {
+    const p = g.split("/");
+    // A trailing ** ("src/**") needs at least one part: it matches what is inside src, not src itself.
+    const at = (i, j) => (j === p.length ? i === f.length
+      : p[j] === "**" && j > 0 && j === p.length - 1 ? i < f.length && f.slice(i).every((x) => x[0] !== ".")
+      : p[j] === "**" ? at(i, j + 1) || (i < f.length && f[i][0] !== "." && at(i + 1, j))
+      : i < f.length && partMatch(p[j], f[i]) && at(i + 1, j + 1));
+    return at(0, 0);
+  });
+}
+
 function commandTouches(root, cwd, command, globs) {
   if (!globs.length) return false;
   const lc = (s) => s.toLowerCase(); // macOS folders are case-insensitive: `license` is LICENSE
@@ -82,7 +115,7 @@ function commandTouches(root, cwd, command, globs) {
   const reaches = (t, fixed) => {
     for (let k = 0; k < t.length; k++) {
       if (t[k] === "**" || k >= fixed.length) return DIRECT;
-      if (!path.matchesGlob(fixed[k], t[k])) return 0;
+      if (!globMatch(fixed[k], t[k])) return 0;
     }
     return t.length < fixed.length ? FOLDER : DIRECT;
   };
@@ -90,7 +123,7 @@ function commandTouches(root, cwd, command, globs) {
     const rel = lc(path.relative(root, path.resolve(dir, word)).split(path.sep).join("/") || ".");
     if (rel === ".." || rel.startsWith("../") || path.isAbsolute(rel)) return 0;
     return Math.max(0, ...targets.map(({ g, fixed, up }) =>
-      path.matchesGlob(rel, g) || path.matchesGlob(rel, `${g}/**`) || rel === fixed.join("/") ? DIRECT
+      globMatch(rel, g) || globMatch(rel, `${g}/**`) || rel === fixed.join("/") ? DIRECT
         : /[*?[]/.test(rel) ? reaches(rel.split("/"), fixed) : up.includes(rel) ? FOLDER : 0));
   };
   // $(…), `…`, <(…) can run anything, so no part counts as read-only.
@@ -118,7 +151,7 @@ function broken(root, action) {
     }
     // Lowercased like commandTouches: on macOS `license` is LICENSE.
     const f = typeof action.file === "string" && action.file.toLowerCase();
-    if (f) return noEditOf(r.fields).some((g) => path.matchesGlob(f, g.toLowerCase()) || path.matchesGlob(f, `${g.toLowerCase()}/**`));
+    if (f) return noEditOf(r.fields).some((g) => globMatch(f, g.toLowerCase()) || globMatch(f, `${g.toLowerCase()}/**`));
     return false;
   });
 }
@@ -163,4 +196,4 @@ function loosens(root, [cmd, ...args]) {
   return null;
 }
 
-module.exports = { read, ruleFiles, rulesDir, countsFile, forbidsOf, noEditOf, idOf, forget, check, commandTouches, loosens, OWN, OWN_DENY };
+module.exports = { globMatch, read, ruleFiles, rulesDir, countsFile, forbidsOf, noEditOf, idOf, forget, check, commandTouches, loosens, OWN, OWN_DENY };
