@@ -42,10 +42,19 @@ execFileSync(path.join(__dirname, "..", "bin", "said-once"), ["add", "--rule=Run
   "--source=failed-command", "--command=npm test", "--detail=there is no package.json; the Makefile runs the tests"], { env: { ...process.env, ...env }, cwd: root });
 assert.strictEqual(run("stop.js", { session_id: id2, cwd: root }, env), "");
 
+// said-once's own refusal is not counted, typed by name or as pre-bash.js rewrote it.
+const id3 = `${id}-c`;
+const ours = path.join(__dirname, "..", "bin", "said-once");
+run("post-bash-failure.js", { session_id: id3, tool_input: { command: "said-once add --rule='x' --source=other --detail=y" } });
+run("post-bash-failure.js", { session_id: id3, tool_input: { command: `CLAUDE_PROJECT_DIR='${root}' '${ours}' add --rule='x'` } });
+assert.strictEqual(session.load(id3).failures, 0, "our own refusal is not a project failure");
+run("post-bash-failure.js", { session_id: id3, tool_input: { command: "said-once list && npm test" } });
+assert.strictEqual(session.load(id3).failures, 1, "a chained command still counts");
+
 // A session_id that could leave the temp folder is ignored.
 assert.strictEqual(run("post-bash-failure.js", { session_id: "../../x" }), "");
 assert.strictEqual(session.file("../../x"), null);
 
-for (const i of [id, id2]) fs.rmSync(session.file(i), { force: true });
+for (const i of [id, id2, id3]) fs.rmSync(session.file(i), { force: true });
 fs.rmSync(root, { recursive: true, force: true });
 console.log("failed-command hooks: all checks passed");

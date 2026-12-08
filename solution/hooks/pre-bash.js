@@ -21,13 +21,19 @@ const decode = (cmd) => {
     if (m[1]) args.push(""); else args[args.length - 1] += m[2] ?? m[3] ?? m[4] ?? m[5];
   return args;
 };
-module.exports = { ONLY_OURS, decode };
-if (require.main !== module) return; // required by the test: export the pattern, don't read stdin
-
 // The hook can't see the Bash tool's PATH (plugin bin/ is on it, not on ours), so it can't tell which
 // said-once the name would run. Instead the approved command is rewritten to our own file's full path.
 const OURS = path.join(__dirname, "..", "bin", "said-once");
 const shellQuote = (s) => `'${s.replace(/'/g, `'\\''`)}'`;
+// Our own full path (as the SessionStart message prints it, or unquoted) counts as the name: it is
+// checked the same way and rewritten to the same file below.
+const toName = (cmd) => {
+  const c = cmd.trim();
+  for (const p of [shellQuote(OURS), OURS]) if (c === p || c.startsWith(p + " ")) return "said-once" + c.slice(p.length);
+  return c;
+};
+module.exports = { ONLY_OURS, decode, toName };
+if (require.main !== module) return; // required by the test and post-bash-failure.js: export, don't read stdin
 
 let input = "";
 process.stdin.on("data", (c) => (input += c));
@@ -36,10 +42,7 @@ process.stdin.on("end", () => {
     const { tool_input: toolInput, cwd } = JSON.parse(input);
     const cmd = toolInput?.command;
     if (typeof cmd !== "string") return;
-    // Our own full path (as the SessionStart message prints it, or unquoted) counts as the name: it is
-    // checked the same way and rewritten to the same file below.
-    let c = cmd.trim();
-    for (const p of [shellQuote(OURS), OURS]) if (c === p || c.startsWith(p + " ")) { c = "said-once" + c.slice(p.length); break; }
+    const c = toName(cmd);
     const root = path.resolve(process.env.CLAUDE_PROJECT_DIR || cwd || process.cwd());
     if (!ONLY_OURS.test(c)) {
       // Only a command naming .claude is checked: `prettier --write .` or `cp -r . x` would otherwise be denied too.
