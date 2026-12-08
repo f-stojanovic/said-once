@@ -40,7 +40,7 @@ for (const line of ["- **Why:** reason not given", '- **Source:** an existing li
 
 // duplicate refused; same slug but different text gets -2.
 bad(["add", "--rule=use PNPM, not npm ", "--source=other", "--detail=x"], /already exists as use-pnpm-not-npm/);
-assert.match(ok(["add", "--rule=Use pnpm not npm!", "--source=other", "--detail=team habit, nobody remembers who said it"]), /added use-pnpm-not-npm-2/);
+assert.match(ok(["add", "--rule=Use pnpm not npm!", "--separate", "--source=other", "--detail=team habit, nobody remembers who said it"]), /added use-pnpm-not-npm-2/);
 assert.ok(rule("use-pnpm-not-npm-2").includes("- **Source:** other\n- **Details:** team habit, nobody remembers who said it\n"));
 
 // a failed command: the command and what went wrong in Claude's own words; never an error-output quote.
@@ -210,6 +210,24 @@ assert.strictEqual(fs.readFileSync(path.join(proj, ".claude", "CLAUDE.md"), "utf
 execFileSync("git", ["-C", proj, "config", "--unset", "user.name"], { env });
 ok(["add", "--rule=Nameless", "--source=other", "--detail=d"]);
 assert.ok(rule("nameless").includes(`- **Said by:** unknown (git user.name not set), ${today}`));
+
+// a correction of an active rule is refused as an add (it would sit beside the rule it contradicts): it names the
+// rule and asks for replace <id> or --separate. Caught by words alone, and by paths alone.
+ok(["add", "--rule=Every rule in src/rules needs a matching test file", "--paths=src/rules/**", "--source=instruction", "--quote=every rule in src/rules needs a matching test file"]);
+const OLD = "every-rule-in-src-rules-needs";
+const FIX = ["--source=instruction", "--why=the old ones are covered by the corpus tests",
+  "--quote=Actually, in src/rules, only new rules require a test file, since the old ones are covered by the corpus tests."];
+const refusedAsSame = new RegExp(`looks like the same rule[\\s\\S]*replace <id>[\\s\\S]*--separate[\\s\\S]*${OLD}: Every rule in src/rules needs a matching test file`);
+for (const r of ["In src/rules, only new rules require a test file", "In src/rules only new rules need a matching test file; old rules are covered by the corpus tests"])
+  bad(["add", `--rule=${r}`, ...FIX], refusedAsSame);
+bad(["add", "--rule=Snapshot fixtures are generated", "--source=other", "--detail=d", "--paths=src/rules/*.test.ts"], refusedAsSame);
+assert.deepStrictEqual(fs.readdirSync(RULES).filter((f) => f.startsWith("in-src")), [], "a refused add writes nothing");
+ok(["replace", OLD, "--rule=In src/rules, only new rules require a test file", ...FIX]);
+assert.ok(rule(OLD).includes("\n# In src/rules, only new rules require a test file\n") && fs.existsSync(path.join(ARCHIVE, `${OLD}.1.md`)));
+// --separate: they are different rules, add it anyway. An unrelated rule needs no flag.
+bad(["add", "--rule=Each file in src/rules exports one function", "--paths=src/rules/**", "--source=other", "--detail=d"], /looks like the same rule/);
+assert.match(ok(["add", "--rule=Each file in src/rules exports one function", "--paths=src/rules/**", "--separate", "--source=other", "--detail=d"]), /added each-file-in-src-rules-exports/);
+ok(["add", "--rule=Run the linter before pushing", "--source=other", "--detail=d"]);
 
 assert.match(ok(["--version"]), /^said-once \d/);
 fs.rmSync(tmp, { recursive: true });

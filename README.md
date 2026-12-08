@@ -28,7 +28,7 @@ Paths are inside `solution/`.
 - **Know when a rule stops applying.** A rule can end on `date:`, `tag:`, `merged:<branch>`, `gone:<path>` or `exists:<path>`. This is checked at session start and after every `git` or `gh` command, and a rule that has ended moves to the archive. At session start, Claude also lists rules and `CLAUDE.md` lines that name a path that no longer exists, and asks you what to do. (`lib/ends.js`, `hooks/post-bash.js`)
 - **Apply a rule only where it belongs.** `--paths='src/checkout/**'` writes `paths:` frontmatter, so Claude Code loads the rule only once Claude reads a file in that folder. A rule with `--forbid-command` or `--no-edit` only steps in when that command runs or one of those files is changed. Reading them is fine. (`bin/said-once`, Claude Code does the loading; `lib/enforce.js`)
 - **Learn from what went wrong.** When a Bash command fails, Claude is reminded to record what fixed it. If Claude finishes without recording anything, the Stop hook sends it back once to decide. (`hooks/post-bash-failure.js`, `hooks/stop.js`)
-- **Keep the instructions clean.** There is one file per rule. `add` refuses a rule that already exists. `replace` rewrites it in place and archives the old version. `--replaces-claude-md` deletes the `CLAUDE.md` line the new rule contradicts. Only the `said-once` command can write rule files. (`bin/said-once`, `hooks/pre-write.js`)
+- **Keep the instructions clean.** There is one file per rule. `add` refuses a rule that already exists. It also refuses a look-alike, a rule sharing an active one's folder or most of its words, and shows that rule's id and text: use `replace <id>`, or `--separate` if both should hold. `replace` rewrites a rule in place and archives the old version. `--replaces-claude-md` deletes the `CLAUDE.md` line the new rule contradicts. Only the `said-once` command can write rule files. (`bin/said-once`, `hooks/pre-write.js`)
 - **Stop a rule being broken again.** A rule can carry `--forbid-command` (a regex) or `--no-edit` (paths). The first break is let through and Claude is told. From the second break on, the action is blocked, both in Bash and in Write/Edit. Retiring or loosening an enforced rule asks you first. (`lib/enforce.js`, `hooks/pre-bash.js`, `hooks/pre-write.js`)
 
 ## What it writes, and where
@@ -78,6 +78,7 @@ The full list, with the reasons, is in [solution/KNOWN-LIMITS.md](solution/KNOWN
 - Claude can bring a rule's end itself (`git tag v2.0`, `rm old.txt`), and the rule is then retired without asking.
 - Squash and rebase merges don't count as merged. A merge on GitHub is seen only after `git fetch` or `git pull`.
 - Paths are found in plain text. A bare file name like `README.md` is not checked, and a path that is missing on purpose, like `build/`, is reported anyway.
+- `add` matches look-alike rules by shared words and folders, not meaning, so a correction phrased in entirely different words is added beside the rule it contradicts.
 
 ## Run the tests
 

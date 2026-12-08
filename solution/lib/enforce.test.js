@@ -157,7 +157,7 @@ for (const cmd of ["cat .claude/said-once/violations.json", "ls .claude/rules/sa
   assert.doesNotMatch(bash(cmd).permissionDecisionReason || "", /changed only by the said-once command/, cmd);
 
 // said-once replace/retire stay automatic, unless they drop or loosen what an enforced rule blocks: then the person is asked.
-cli("add", "--rule=Never publish to npm, ever", "--source=other", "--detail=d", "--forbid-command=\\bnpm publish\\b", "--no-edit=dist/**, release.json");
+cli("add", "--rule=Never publish to npm, ever", "--separate", "--source=other", "--detail=d", "--forbid-command=\\bnpm publish\\b", "--no-edit=dist/**, release.json");
 cli("add", "--rule=Prefer small commits", "--source=other", "--detail=d");
 const PUB = "never-publish-to-npm-ever";
 for (const cmd of [`said-once retire ${PUB}`, `said-once replace ${PUB} --rule='x' --forbid-command=`, `said-once replace ${PUB} --rule='x' --forbid-command='npm publish --dry'`,

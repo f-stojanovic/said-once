@@ -10,7 +10,7 @@ const { UNCHECKED, parseEnds, describe, invalid, ended, today } = require(path.j
 
 const VERSION = "0.1.0";
 const USAGE = `usage:
-  said-once add     --rule='…' --source=KIND … [--why='…'] [--paths='a/**,b/*.ts'] [--ends='…'] [--forbid-command='regex'] [--no-edit='a/**'] [--replaces-claude-md='…']
+  said-once add     --rule='…' --source=KIND … [--why='…'] [--paths='a/**,b/*.ts'] [--ends='…'] [--forbid-command='regex'] [--no-edit='a/**'] [--replaces-claude-md='…'] [--separate]
   said-once replace <id> --rule='…' [--source=KIND …] [--why='…'] [--paths='…'] [--ends='…'] [--forbid-command='…'] [--no-edit='…'] [--replaces-claude-md='…']
   said-once retire  <id> [--why='…']
   said-once list    [--all]
@@ -20,6 +20,8 @@ source kinds (where the rule came from):
   --source=failed-command --command='the command' --detail='what went wrong, in your own words (no raw error output)'
   --source=claude-md      --quote='the line in CLAUDE.md'
   --source=other          --detail='where it came from'
+--separate: add even though an active rule shares its path folder or most of its words (refused otherwise: if the new rule
+  changes that one, use said-once replace <id>).
 --why='…': the reason they gave ("because …", "so that …"), never left in --rule.
 --forbid-command='regex': Bash commands that break the rule. --no-edit='a/**': files that must not be edited, by any tool: a Bash command naming them (or a folder holding them) counts unless it is plainly read-only.
   Broken once: Claude is told. Again: blocked, until the rule is retired.
@@ -38,7 +40,7 @@ const SECRET_HELP = `Never store a secret's value, in any field. Record where it
 In a quote, write [secret removed] where the value was. In a command, use the variable ($DB_PASSWORD), not its value.`;
 const SRC = ["source", "quote", "command", "detail"];
 const RULE_FLAGS = ["rule", "why", ...SRC, "paths", "ends", "forbid-command", "no-edit", "replaces-claude-md"];
-const FLAGS = { add: RULE_FLAGS, replace: RULE_FLAGS, retire: ["why"], list: ["all"], "check-ends": [], help: [] };
+const FLAGS = { add: [...RULE_FLAGS, "separate"], replace: RULE_FLAGS, retire: ["why"], list: ["all"], "check-ends": [], help: [] };
 
 const fail = (msg) => { console.error(`said-once: ${msg}`); process.exit(1); };
 const git = (...args) => { try { return execFileSync("git", args, { stdio: ["ignore", "pipe", "ignore"] }).toString().trim(); } catch { return ""; } };
@@ -58,7 +60,7 @@ function parseArgs(cmd, argv) {
     const m = argv[i].match(/^--([a-z][a-z-]*)(?:=([\s\S]*))?$/);
     if (!m) { pos.push(argv[i]); continue; }
     if (!FLAGS[cmd].includes(m[1])) fail(`unknown option --${m[1]} for ${cmd}\n${USAGE}`);
-    flags[m[1]] = m[2] !== undefined ? m[2] : m[1] === "all" ? true : argv[++i];
+    flags[m[1]] = m[2] !== undefined ? m[2] : ["all", "separate"].includes(m[1]) ? true : argv[++i];
     if (flags[m[1]] === undefined) fail(`--${m[1]} needs a value`);
   }
   return { flags, pos };
@@ -126,6 +128,19 @@ function forbidsFrom(v) {
   try { re = new RegExp(s); } catch (e) { fail(`--forbid-command is not a valid regex: ${e.message}`); }
   if (["", " ", "true"].some((c) => re.test(c))) fail("--forbid-command matches every command: make it name what is forbidden, e.g. --forbid-command='\\bnpm publish\\b'");
   return s;
+}
+
+// A new rule overlaps an active one when they share a path folder or most of their meaningful words, so a
+// correction ("only new rules need tests") replaces the rule instead of sitting beside it, contradicting it.
+// shortcut: word overlap, not meaning; misses a correction in other words, upgrade to asking Claude if that happens.
+const STOP = new Set("a an the and or but if in on at of to for from by with into is are be been it its this that these those all any each every only must should never always do does not no use".split(" "));
+const wordsOf = (s) => new Set(s.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 1 && !STOP.has(w)).map((w) => (w.length > 3 ? w.replace(/s$/, "") : w)));
+const folder = (p) => p.split(/[*?[{]/)[0].replace(/\/+$/, ""); // "src/rules/**" -> "src/rules"; "**/*.ts" -> "" (no folder)
+function overlaps(rule, paths, r) {
+  const mine = new Set(paths.map(folder).filter(Boolean));
+  if (r.paths.some((p) => mine.has(folder(p)))) return true;
+  const a = wordsOf(rule), b = wordsOf(r.rule), shared = [...a].filter((w) => b.has(w)).length;
+  return shared >= 2 && shared / Math.max(a.size, b.size) > 0.5;
 }
 
 // Where a rule came from: a fixed kind (shown as its label) plus the details that kind needs, and no others.
@@ -229,6 +244,11 @@ if (cmd === "add") {
   const rule = needRule(flags), source = sourceFrom(flags);
   const same = ruleFiles(RULES).find((r) => r.rule.toLowerCase() === rule.toLowerCase());
   if (same) fail(`this rule already exists as ${same.fields.Id} (use said-once replace ${same.fields.Id} to change it)`);
+  if (!flags.separate) {
+    const near = ruleFiles(RULES).filter((r) => overlaps(rule, parsePaths(flags.paths || ""), r));
+    if (near.length) fail(`an active rule looks like the same rule. If the new one changes it, run said-once replace <id> --rule='…';
+if it is a different rule, add it again with --separate. Nothing was written.\n${near.map((r) => `  ${idOf(r)}: ${r.rule}`).join("\n")}`);
+  }
   const why = whyFor(oneLine(flags.why || "") || "reason not given", source);
   needWhy(why, flags.rule, flags.quote);
   const forbids = forbidsFrom(flags["forbid-command"]), noEdit = parsePaths(flags["no-edit"] || ""), ends = endsFrom(flags.ends);

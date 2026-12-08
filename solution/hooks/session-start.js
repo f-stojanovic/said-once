@@ -16,7 +16,7 @@ console.log(`said-once keeps this project's rules. Record without being asked: w
 - A reason they gave (because…, so that…) goes in --why='…', never in --rule.
 - It forbids a command or editing files: add --forbid-command='<JS regex>' and/or --no-edit='dir/**', so it is enforced (blocked from the 2nd time).
 - Only part of the project: --paths='dir/**'. It stops at some point: --ends= date:YYYY-MM-DD, tag:, merged:<branch>, gone:<path> or exists:<path> (said-once help).
-- It changes a rule said-once has: said-once replace <id> --rule='…' (said-once list shows ids).
+- It changes a rule said-once has: said-once replace <id> --rule='…' (said-once list shows ids). If add says one looks the same: replace it, or --separate if both hold.
 - Check CLAUDE.md first: a line there that says otherwise goes in --replaces-claude-md='<that line, exactly>' so it is removed.
 - Learned from a failed command: --source=failed-command --command='…' --detail='what went wrong, in your words'.
 - Never put a secret's value in a field: say where it lives (e.g. "in .env as DB_PASSWORD"); [secret removed] in a quote.
